@@ -57,6 +57,25 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.stl\shell\MirdainGwaith"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.3mf\shell\MirdainGwaith"; Flags: uninsdeletekey dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\MirdainForward.GwaithPrinters"; Flags: uninsdeletekey dontcreatekey
+; Repoints an existing startup entry, which a copy run from elsewhere (such as an extracted zip) may have written, at this install.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Mirdain Forward"; ValueData: """{app}\mirdain_forward.exe"""; Check: StartupEnabled
 
 [Run]
 Filename: "{app}\mirdain_forward.exe"; Description: "Launch Mirdain Forward"; Flags: nowait postinstall
+
+[Code]
+function StartupEnabled: Boolean;
+begin
+  Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Mirdain Forward');
+end;
+
+// AppMutex only sees builds since self-updating. Older ones, and copies run from outside {app},
+// still hold Forward's single-instance lock, so a freshly installed Forward would hand off to them
+// and exit. Stop every running Forward before installing.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM mirdain_forward.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;

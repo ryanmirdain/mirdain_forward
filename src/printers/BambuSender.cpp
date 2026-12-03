@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <utility>
 
+static const QString bindingsMember = "Metadata/mirdain_filament_bindings.json";
+
 std::unique_ptr<PrinterSendJob> BambuSender::createJob(const QJsonObject &connection) const
 {
     return std::make_unique<BambuSendJob>(connection, autoLevelBedEnabled());
@@ -28,14 +30,17 @@ BambuSendJob::BambuSendJob(const QJsonObject &connection, bool autoLevelBed)
     if (serial.isEmpty() || serial.contains('/') || serial.contains('+') || serial.contains('#')
         || accessCode.isEmpty() || accessCode.contains('\r') || accessCode.contains('\n'))
         throw std::runtime_error("Bambu LAN requires serial_number and access_code from the printer's LAN settings.");
-    useAms = connection.value("use_ams").toBool();
-    amsMapping = connection.value("ams_mapping").toArray();
-    if (useAms && amsMapping.isEmpty())
-        throw std::runtime_error("Set ams_mapping when use_ams is true (one slot ID per sliced filament).");
-    for (const auto &slot : amsMapping)
-        if (!slot.isDouble() || slot.toDouble() != slot.toInt() || slot.toInt() < -1 || slot.toInt() > 254)
-            throw std::runtime_error("ams_mapping must contain integer slot IDs from -1 to 254.");
-    if (!useAms) amsMapping = QJsonArray{254};
+    if (connection.contains("ams_mapping")) {
+        const bool useAms = connection.value("use_ams").toBool();
+        const auto amsMapping = connection.value("ams_mapping").toArray();
+        if (useAms && amsMapping.isEmpty())
+            throw std::runtime_error("Set ams_mapping when use_ams is true (one slot ID per sliced filament).");
+        for (const auto &slot : amsMapping)
+            if (!slot.isDouble() || slot.toDouble() != slot.toInt() || slot.toInt() < -1 || slot.toInt() > 254)
+                throw std::runtime_error("ams_mapping must contain integer slot IDs from -1 to 254.");
+        fixedMapping = BambuAmsMapping{useAms, useAms ? amsMapping : QJsonArray{254}, {}};
+    }
+    colorOverrides = connection.value("color_overrides").toObject();
     mqtt.setHostname(mqttUrl.host());
     mqtt.setPort(mqttUrl.port());
     mqtt.setProtocolVersion(QMqttClient::MQTT_3_1_1);
@@ -57,10 +62,17 @@ void BambuSendJob::send(PrinterFile input)
     QBuffer buffer(&file.data);
     buffer.open(QIODevice::ReadOnly);
     ZipArchive plate(buffer);
-    QString model;
-    if (plate.members().contains("Metadata/project_settings.config"))
-        model = QJsonDocument::fromJson(plate.read("Metadata/project_settings.config"))
+    const auto members = plate.members();
+    if (members.contains("Metadata/project_settings.config"))
+        printerModel = QJsonDocument::fromJson(plate.read("Metadata/project_settings.config"))
             .object().value("printer_model").toString();
+    const auto &model = printerModel;
+    if (!fixedMapping && !members.contains(bindingsMember)) {
+        finish("The plate has no Mirdain filament bindings, so Forward cannot match its filaments to the "
+               "printer's spools. Reslice it in the Mirdain slicer, or set ams_mapping on the connection.");
+        return;
+    }
+    if (!fixedMapping) bindings = plate.read(bindingsMember);
     const bool root = model == "Bambu Lab H2D" || model == "Bambu Lab X2D";
     printUrlPrefix = root ? "ftp:///" : "file:///sdcard/cache/";
     if (model == "Bambu Lab P1P" || model == "Bambu Lab P1S") startTimeout = 180000;
@@ -133,6 +145,8 @@ void BambuSendJob::checkPrinter()
 void BambuSendJob::receive(const QJsonObject &report)
 {
     if (done) return;
+    for (const QString &key : QStringList{"ams", "vt_tray", "vir_slot"})
+        if (report.contains(key)) inventory.insert(key, BambuFilaments::merge(inventory.value(key), report.value(key)));
     if (awaitingIdle && report.contains("gcode_state")) {
         awaitingIdle = false;
         const auto state = report.value("gcode_state").toString();
@@ -140,8 +154,23 @@ void BambuSendJob::receive(const QJsonObject &report)
             finish("Bambu printer is busy. The current job was left running.");
             return;
         }
-        if (uploaded) startPrint();
-        else upload();
+        if (uploaded) {
+            startPrint();
+            return;
+        }
+        // Match spools before uploading so a missing filament fails fast, as the printer client does.
+        if (fixedMapping) {
+            filaments = *fixedMapping;
+        } else {
+            try {
+                filaments = BambuFilaments::resolve(bindings,
+                    BambuFilaments::units(inventory, printerModel), colorOverrides);
+            } catch (const std::exception &error) {
+                finish(QString::fromUtf8(error.what()));
+                return;
+            }
+        }
+        upload();
         return;
     }
     if (startSent && report.value("sequence_id").toVariant().toString() == sequence) {
@@ -176,13 +205,15 @@ void BambuSendJob::startPrint()
     startSent = true;
     emit progress("Starting Bambu print…");
     timeout.start(startTimeout);
-    publish({{"print", QJsonObject{{"sequence_id", sequence}, {"command", "project_file"},
+    QJsonObject command{{"sequence_id", sequence}, {"command", "project_file"},
         {"param", file.gcodePath}, {"url", printUrlPrefix + file.filename}, {"file", file.filename},
         {"md5", QString::fromLatin1(file.gcodeMd5).toUpper()},
         {"project_id", "0"}, {"profile_id", "0"}, {"task_id", "0"}, {"subtask_id", "0"},
         {"subtask_name", file.filename}, {"plate_idx", 0}, {"bed_type", "auto"},
         {"bed_leveling", autoLevelBed}, {"bed_levelling", autoLevelBed}, {"flow_cali", false}, {"vibration_cali", false},
-        {"layer_inspect", false}, {"timelapse", false}, {"use_ams", useAms}, {"ams_mapping", amsMapping}}}});
+        {"layer_inspect", false}, {"timelapse", false}, {"use_ams", filaments.useAms}, {"ams_mapping", filaments.amsMapping}};
+    if (!filaments.amsMapping2.isEmpty()) command.insert("ams_mapping2", filaments.amsMapping2);
+    publish({{"print", command}});
 }
 
 void BambuSendJob::finish(const QString &error)

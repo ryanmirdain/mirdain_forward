@@ -70,7 +70,7 @@ function connectionFields(protocol: string): Field[] {
   // SimplyPrint is reached at its own API host, so it asks for account IDs instead of an address.
   const fields: Field[] = protocol === 'simplyprint' ? [] : [{ key: 'host', label: 'Printer IP address or hostname', hint: 'Find this in the printer’s network settings. Use the printer’s address, not this computer’s.', required: true, placeholder: '192.168.1.100', pattern: '\\S+' }]
   if (protocol === 'bambu_lan') fields.push(
-    { key: 'serial_number', label: 'Printer serial number', hint: 'Copy the serial number from the printer’s device information.', required: true, pattern: '[^\\s/+#]+' },
+    { key: 'serial_number', label: 'Printer serial number', hint: 'Copy the serial number from the printer’s device information.', required: true, pattern: '[^\\s\\/+#]+' },
     { key: 'access_code', label: 'LAN access code', hint: 'Find the access code in the printer’s LAN settings.', required: true, type: 'password', pattern: '\\S+' },
   )
   if (protocol === 'prusalink_api') fields.push({ key: 'api_key', label: 'PrusaLink API key', hint: 'Open PrusaLink in your browser and copy its API key from Settings.', required: true, type: 'password', pattern: '.*\\S.*' })

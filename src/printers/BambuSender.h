@@ -1,12 +1,15 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/BambuFilaments.h"
 #include "printers/BambuFtpsUpload.h"
 
 #include <QMqttClient>
 #include <QSslConfiguration>
 #include <QJsonArray>
 #include <QTimer>
+
+#include <optional>
 
 class BambuSender : public PrinterSender {
 public:
@@ -34,8 +37,13 @@ private:
     QString sequence;
     QString printUrlPrefix;
     int startTimeout = 30000;
-    QJsonArray amsMapping;
-    bool useAms = false;
+    QString printerModel;
+    // Set when the connection fixes the mapping; otherwise resolved from the printer's spools.
+    std::optional<BambuAmsMapping> fixedMapping;
+    QJsonObject colorOverrides;
+    QByteArray bindings; // Metadata/mirdain_filament_bindings.json from the plate.
+    BambuAmsMapping filaments;
+    QJsonObject inventory; // Merged "ams", "vt_tray", and "vir_slot" reports.
     PrinterFile file;
     bool awaitingIdle = false;
     bool uploaded = false;

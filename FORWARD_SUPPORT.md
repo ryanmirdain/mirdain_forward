@@ -48,10 +48,11 @@ Pending for: `moonraker`, `octoprint`, `flashforge_lan`, `creality_lan`, `duet`,
 
 ## Caveats by brand
 
-- **Bambu Lab** (`bambu_lan`): AMS slots are not derived from the slice. The request
-  must carry `use_ams` and an `ams_mapping` in the plate's filament order; the
-  default prints from the external spool. Firmware that requires signed commands
-  needs LAN Only mode with Developer Mode.
+- **Bambu Lab** (`bambu_lan`): Forward matches each sliced filament to a loaded AMS
+  or external spool by material, color, and extruder, as the printer client does, and
+  refuses the send if one is missing. Each spool's material must be set on the printer.
+  An `ams_mapping` on the connection overrides the matching. Firmware that requires
+  signed commands needs LAN Only mode with Developer Mode.
 - **Klipper printers** (`moonraker`):
   - Bed leveling, nozzle wipes, and similar steps come from the sliced start G-code
     and Klipper macros; Forward has no auto-level setting for Moonraker.

@@ -41,6 +41,22 @@ void SlicerWindow::openSession(const QString &sessionId, const QString &conversa
     showPage(target);
 }
 
+void SlicerWindow::addPrinter()
+{
+    // The function returns false until the slicer is signed in and loaded, so it gets a few seconds.
+    const QString script = "(function add(tries) { if (!window.mirdainForwardAddPrinter?.() && tries)"
+        " setTimeout(() => add(tries - 1), 250) })(40)";
+    if (showingSlicer() && evaluate(script)) {
+        show();
+        return;
+    }
+    auto target = url;
+    QUrlQuery query(target);
+    query.addQueryItem("add_printer", "1");
+    target.setQuery(query);
+    showPage(target);
+}
+
 void SlicerWindow::showSlicer()
 {
     show();

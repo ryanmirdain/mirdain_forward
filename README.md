@@ -463,6 +463,15 @@ With no drive connected it returns 404 with `{"code":"no_usb","error":"…"}`
 before downloading. It shares the one-transfer limit with `/send` (409), and
 download or write failures return 502 with `{"error":"…"}`.
 
+### Bambu serial number
+
+`POST http://127.0.0.1:18744/bambu-serial` with `{"host": "192.168.1.100"}` asks the Bambu Lab
+printer at that address for its serial number over SSDP (bridge method `bambu-serial` in the
+slicer window), as Add Printer's `/api/app/bambu-serial` does. The slicer's Add Printer page
+uses it to fill in the serial number. Success is HTTP 200 with `{"ok":true,"serial":"…"}`;
+404 with `{"error":"…"}` when the host does not resolve or no printer answers within nine
+seconds. It does not count as a transfer.
+
 ### Loaded filaments
 
 `POST http://127.0.0.1:18744/filaments` with `{"connection": {…}, "printer_model": "Bambu Lab P1S"}`
@@ -582,14 +591,21 @@ Success requires the matching MQTT command acknowledgment, not just successful
 upload or MQTT delivery. The start request uses the saved bed-leveling setting
 and disables time-lapse, flow calibration, vibration calibration, and layer inspection.
 
-By default it uses the external spool (`use_ams=false`, `ams_mapping=[254]`).
-For AMS, add `"use_ams":true,"ams_mapping":[0]`: provide one global slot ID per
-sliced filament (`AMS index * 4 + slot index`, both zero-based; `-1` for unused).
-Forward passes this array directly from the request's `connection` into the
-MQTT start command. It does not derive AMS slots from the `.mirdain` manifest,
-read `Metadata/mirdain_filament_bindings.json` for mapping, or check that the
-array length matches the selected plate's filament count. The array must be in
-the native plate's slicer filament order, not the outer project's filament order.
+Forward matches each sliced filament to a loaded spool the same way
+mirdain_printer_client does. It reads `Metadata/mirdain_filament_bindings.json`
+(version 3) from the plate and the AMS and external-spool inventory from the
+printer's `pushall` status report, then picks the first spool with the same
+material ID, color, and extruder, checking AMS units by ID before external spools.
+This happens before the upload, so a missing filament fails without uploading.
+The start command carries `use_ams`, `ams_mapping` (tray IDs per slice filament,
+`-1` for unused), and, with an AMS, `ams_mapping2`. A printer with no AMS sends
+`use_ams=false` and `254` for every filament. An optional
+`"color_overrides":{"0":"#RRGGBB"}` on the connection replaces a filament's
+required color, keyed by zero-based slice filament index.
+To bypass matching, set `ams_mapping` on the connection, optionally with
+`"use_ams":true`: Forward then sends that array unchanged (or `[254]` without
+`use_ams`). Use the native plate's slicer filament order and global slot IDs
+(`AMS index * 4 + slot index`, `-1` for unused).
 The preset must be sliced for the target Bambu printer. This implements the
 standard LAN `project_file` flow; firmware requiring signed commands remains
 unsupported without Developer Mode. No physical Prusa or Bambu printer was used

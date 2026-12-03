@@ -32,6 +32,9 @@ public:
     // window.mirdainForwardOpenSession while the slicer shows, else by loading the slicer with
     // them in its URL (?session=, &conversation=).
     void openSession(const QString &sessionId, const QString &conversationId, qint64 organization);
+    // Opens the slicer's Add Printer tab: through the page's window.mirdainForwardAddPrinter while
+    // the slicer shows, else by loading the slicer with ?add_printer=1.
+    void addPrinter();
     // Queues models opened from Finder or Explorer, shows the window, and dispatches
     // mirdainforwardopen in the page. The page calls the requestOpenedFiles bridge method once
     // it can import them and receives disk-backed Files: on macOS through its model file input,
@@ -69,12 +72,11 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-// Hosts that stay inside the slicer window; other links open in the default browser.
+// Hosts that stay inside the slicer window; other links, the Mirdain website included, open in the
+// default browser. The auth host stays for sign-out, which passes through it back to the slicer.
 inline bool isSlicerHost(const QUrl &slicer, const QString &host)
 {
-    return host == slicer.host() || host == "slicer.mirdainsystems.com" || host == "auth.mirdainsystems.com"
-        || host == "mirdainsystems.com" || host == "www.mirdainsystems.com"
-        || host == "api.mirdainsystems.com" || host == "gwaith.mirdainsystems.com";
+    return host == slicer.host() || host == "slicer.mirdainsystems.com" || host == "auth.mirdainsystems.com";
 }
 
 // Pages that stay inside the window and may use its bridge: the slicer's hosts and Forward's own.

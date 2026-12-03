@@ -31,6 +31,7 @@ bool Notifications::showsAsSystemNotification(Reason reason)
     case Reason::PlateProgress:
     case Reason::GwaithProgress:
     case Reason::GwaithDone:
+    case Reason::TrayHint:
         return false;
     }
     return false;

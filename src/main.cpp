@@ -10,6 +10,7 @@
 #include "platform/RemovableDrives.h"
 #include "platform/ShellMenu.h"
 #include "platform/SlicerWindow.h"
+#include "printers/BambuDiscovery.h"
 #include "printers/BambuFilaments.h"
 #include "printers/PrinterSender.h"
 #include "printers/PrinterSettings.h"
@@ -142,6 +143,8 @@ struct Job {
     QString doneMessage;
     // The plate notification's title while the transfer runs.
     QString noticeTitle;
+    // Set when the user closes the plate notification, which then stays closed for this transfer.
+    bool noticeDismissed = false;
     // Set for a send that reports its own progress, as a Gwaith run does, instead of a plate
     // notification.
     std::function<void(const QString &)> progress;
@@ -202,6 +205,13 @@ public:
                 route(request, responder, [this](const QJsonObject &body, Reply reply) { startFilaments(body, reply); });
             });
 
+        // The slicer's Add Printer page fills in a Bambu LAN printer's serial number from its
+        // address, as Forward's own page does through /api/app/bambu-serial.
+        server.route("/bambu-serial", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { startBambuSerial(body, reply); });
+            });
+
         // Cognito's redirect for a sign-in started by Forward's onboarding (see Account) or in the
         // slicer window (see SlicerWindow::completeSignIn).
         server.route("/callback", QHttpServerRequest::Method::Get, this, [this](const QHttpServerRequest &request) {
@@ -221,6 +231,7 @@ public:
                 if (method == "send") startSend(body, reply);
                 else if (method == "usb") startUsb(body, reply);
                 else if (method == "filaments") startFilaments(body, reply);
+                else if (method == "bambu-serial") startBambuSerial(body, reply);
                 // The slicer in this window shares Forward's account: it asks for Forward's session
                 // instead of signing in itself.
                 else if (method == "session") account.session([this, reply](const QString &token, qint64 expiresAt) {
@@ -247,8 +258,20 @@ public:
         connect(openSlicer, &QAction::triggered, this, [this] { slicer->showSlicer(); });
         menu.insertAction(first, openSlicer);
         auto *addPrinter = new QAction("Add Printer…", &menu);
-        connect(addPrinter, &QAction::triggered, this, [this] { slicer->showPage(forwardPage("/add-printer")); });
+        connect(addPrinter, &QAction::triggered, this, [this] { slicer->addPrinter(); });
         menu.insertAction(first, addPrinter);
+        // Reloads the organization's Forward printers, such as ones added in the slicer since launch.
+        refreshPrinters = new QAction("Refresh Printers", &menu);
+        connect(refreshPrinters, &QAction::triggered, this, [this] {
+            refreshing = true;
+            updateOrganizationAction();
+            setup.switchOrganization(account.organization(), [this](const QString &error) {
+                refreshing = false;
+                updateOrganizationAction();
+                if (!error.isEmpty()) tray.showMessage("Couldn’t refresh printers", error);
+            });
+        });
+        menu.insertAction(first, refreshPrinters);
         organizationAction = new QAction(&menu);
         connect(organizationAction, &QAction::triggered, this, [this] { slicer->showPage(forwardPage("/organization")); });
         menu.insertAction(first, organizationAction);
@@ -259,6 +282,13 @@ public:
             slicer->setSlicerUrl(slicerUrl(account.organization()));
             updateShellMenu();
         };
+#ifdef Q_OS_WIN
+        // Windows tucks new tray icons behind the overflow arrow, so point out where Forward stays.
+        setup.onboardingCompleted = [this] {
+            notifications.post({"tray-hint", Notifications::Reason::TrayHint, "Forward lives down here",
+                "Right-click the Mirdain icon in the system tray to open the slicer, add printers, or quit."});
+        };
+#endif
         updateShellMenu();
         // Signing in happens in the browser; come back to the window after it. The slicer in the
         // window shares the account, so it reloads its session either way.
@@ -273,6 +303,7 @@ public:
             slicer->accountChanged();
             // Signing out forgets the organization, which unlocks the slicer's.
             slicer->setSlicerUrl(slicerUrl(account.organization()));
+            updateOrganizationAction();
             updateShellMenu();
             if (account.signedIn()) slicer->show();
         };
@@ -352,6 +383,8 @@ private:
     SetupServer setup{server, config, preferences, account, printerSettings, SlicerUrl};
     QAction *status;
     QAction *organizationAction;
+    QAction *refreshPrinters;
+    bool refreshing = false;
     std::shared_ptr<Job> active;
     // The window closed mid-transfer with Quit when the window closes on: quit once it ends.
     bool quitWhenIdle = false;
@@ -386,6 +419,7 @@ private:
     {
         const auto name = account.organization().value("name").toString();
         organizationAction->setText(name.isEmpty() ? "Choose Organization…" : "Organization: " + name + "…");
+        refreshPrinters->setEnabled(account.signedIn() && !name.isEmpty() && !refreshing);
     }
 
     bool eventFilter(QObject *watched, QEvent *event) override
@@ -496,6 +530,14 @@ private:
         download(job, url, [this, job] { saveToDrive(job); });
     }
 
+    void startBambuSerial(const QJsonObject &body, const Reply &reply)
+    {
+        findBambuSerial(body.value("host").toString().trimmed(), this, [reply](const QString &serial) {
+            if (serial.isEmpty()) reply(Status::NotFound, {{"error", "No Bambu Lab printer answered at that address."}});
+            else reply(Status::Ok, {{"ok", true}, {"serial", serial}});
+        });
+    }
+
     void startFilaments(const QJsonObject &body, const Reply &reply)
     {
         const auto connection = body.value("connection").toObject();
@@ -527,8 +569,11 @@ private:
     {
         status->setText(message);
         if (active && active->progress) active->progress(message);
-        else if (active && preferences.notificationsEnabled())
-            notifications.post({"plate", Notifications::Reason::PlateProgress, active->noticeTitle, message, Notifications::Indicator::Spinner});
+        else if (active && !active->noticeDismissed && preferences.notificationsEnabled()) {
+            const std::weak_ptr<Job> job = active;
+            notifications.post({"plate", Notifications::Reason::PlateProgress, active->noticeTitle, message,
+                Notifications::Indicator::Spinner, 0, -1, {}, [job] { if (auto shown = job.lock()) shown->noticeDismissed = true; }});
+        }
     }
 
     // Sends a finished Gwaith run's plate to the printer its models were dropped on: the plate
@@ -569,7 +614,7 @@ private:
         if (job->sender) job->sender->disconnect(this);
         const auto message = error.isEmpty() ? job->doneMessage : error;
         // Plate notifications close themselves; the menu keeps the last status.
-        if (!job->progress && preferences.notificationsEnabled()) {
+        if (!job->progress && !job->noticeDismissed && preferences.notificationsEnabled()) {
             using Reason = Notifications::Reason;
             const bool print = job->sender;
             notifications.post({"plate", !error.isEmpty() ? Reason::PlateFailed : print ? Reason::PlateSent : Reason::PlateSavedToUsb,

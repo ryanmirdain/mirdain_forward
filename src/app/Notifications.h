@@ -28,6 +28,7 @@ public:
         GwaithDone,
         GwaithNeedsUser,    // Gwaith finished, but the user must act to send the plate
         GwaithFailed,
+        TrayHint,           // where Forward keeps running after setup (Windows)
     };
     using Indicator = NotificationOverlay::Indicator;
 

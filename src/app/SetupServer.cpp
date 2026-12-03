@@ -126,10 +126,12 @@ SetupServer::SetupServer(QHttpServer &server, AppConfig &config, AppPreferences 
                 respond(error(Status::BadGateway, message));
                 return;
             }
+            const auto first = !onboardingComplete();
             auto saved = this->config.section("preferences");
             saved.insert("onboarding_complete", true);
             this->config.setSection("preferences", saved);
             respond(json(Status::Ok, state()));
+            if (first && onboardingCompleted) onboardingCompleted();
         });
     });
 

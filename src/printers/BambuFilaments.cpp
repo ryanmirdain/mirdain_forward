@@ -4,12 +4,16 @@
 
 #include <QJsonDocument>
 #include <QMqttSubscription>
+#include <QRegularExpression>
+#include <QSet>
 #include <QSslConfiguration>
 #include <QSslSocket>
 #include <QUuid>
 
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 static QString idString(const QJsonValue &value)
 {
@@ -18,7 +22,7 @@ static QString idString(const QJsonValue &value)
 
 // Status deltas may contain only one AMS/tray or a subset of its fields
 // (mirdain_printer_client BambuBackend._merge_inventory).
-static QJsonValue merge(const QJsonValue &previous, const QJsonValue &update)
+QJsonValue BambuFilaments::merge(const QJsonValue &previous, const QJsonValue &update)
 {
     if (update.isObject()) {
         const auto object = update.toObject();
@@ -191,6 +195,104 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
         sorted.append(unit);
     }
     return sorted;
+}
+
+// Port of mirdain_printer_client filament_mapping.resolve_filament_mapping.
+BambuAmsMapping BambuFilaments::resolve(const QByteArray &bindingsJson, const QJsonArray &units,
+    const QJsonObject &colorOverrides)
+{
+    static const QRegularExpression hexColor("^#[0-9a-fA-F]{6}$");
+    const auto isInt = [](const QJsonValue &value) { return value.isDouble() && value.toDouble() == value.toInt(); };
+    const auto invalid = [](const QString &reason) {
+        return std::runtime_error(("Cannot read filament requirements: " + reason).toStdString());
+    };
+    const auto metadata = QJsonDocument::fromJson(bindingsJson).object();
+    if (metadata.value("version").toInt() != 3) throw invalid("Unsupported filament binding version");
+    const auto bindings = metadata.value("filament_bindings").toArray();
+    if (bindings.isEmpty()) throw invalid("No filament requirements in the print file");
+    const auto countValue = metadata.value("filament_count");
+    const int count = countValue.toInt();
+    if (!isInt(countValue) || count <= 0 || count > 256) throw invalid("Invalid filament count or duplicate indices");
+    QSet<int> indices;
+    for (const auto &entry : bindings) {
+        const auto binding = entry.toObject();
+        const auto index = binding.value("filament_index");
+        if (!isInt(index) || index.toInt() < 0) throw invalid("Invalid filament indices");
+        if (index.toInt() >= count || indices.contains(index.toInt())) throw invalid("Invalid filament count or duplicate indices");
+        indices.insert(index.toInt());
+        if (binding.value("material_id").toString().isEmpty()) throw invalid("Missing filament material ID");
+        const auto color = binding.value("color");
+        if (!color.isNull() && !hexColor.match(color.toString()).hasMatch()) throw invalid("Invalid filament color");
+        if (!isInt(binding.value("extruder")) || binding.value("extruder").toInt() < 0) throw invalid("Invalid filament extruder");
+    }
+    for (auto it = colorOverrides.begin(); it != colorOverrides.end(); ++it) {
+        bool ok = false;
+        const int index = it.key().toInt(&ok);
+        if (!ok || QString::number(index) != it.key() || !indices.contains(index))
+            throw std::runtime_error("Task color override references an unknown slice filament");
+        if (!hexColor.match(it.value().toString()).hasMatch())
+            throw std::runtime_error("Task color overrides must be #RRGGBB colors");
+    }
+
+    // Stable fallback when multiple spools satisfy the same requirements: AMS units by ID, then
+    // external spools, each by slot.
+    QList<std::pair<QJsonObject, QJsonObject>> spools;
+    bool useAms = false;
+    for (const auto &unitEntry : units) {
+        const auto unit = unitEntry.toObject();
+        useAms = useAms || !unit.value("id").isNull();
+        for (const auto &filament : unit.value("filaments").toArray()) spools.append({unit, filament.toObject()});
+    }
+    const auto slotKey = [](const std::pair<QJsonObject, QJsonObject> &slot) {
+        const auto id = slot.first.value("id");
+        return std::make_tuple(id.isNull(), id.isNull() ? 0 : id.toString().toInt(),
+            slot.second.value("slot_id").toString().toInt());
+    };
+    std::stable_sort(spools.begin(), spools.end(), [&](const auto &a, const auto &b) { return slotKey(a) < slotKey(b); });
+
+    QJsonArray mapping, mapping2;
+    for (int i = 0; i < count; ++i) {
+        mapping.append(-1);
+        mapping2.append(QJsonObject{{"ams_id", 255}, {"slot_id", 255}});
+    }
+    for (const auto &entry : bindings) {
+        const auto binding = entry.toObject();
+        const int index = binding.value("filament_index").toInt();
+        const auto material = binding.value("material_id").toString();
+        const auto color = colorOverrides.value(QString::number(index)).toString(binding.value("color").toString()).toUpper();
+        const int extruder = binding.value("extruder").toInt();
+        const auto match = std::find_if(spools.begin(), spools.end(), [&](const auto &slot) {
+            const auto &filament = slot.second;
+            return filament.value("material_id").toString() == material
+                && filament.value("color").toString().toUpper() == color
+                && isInt(filament.value("extruder")) && filament.value("extruder").toInt() == extruder;
+        });
+        if (match == spools.end())
+            throw std::runtime_error(QString("Filament %1: no %2 %3 on extruder %4")
+                .arg(index + 1).arg(material, color.isEmpty() ? "None" : color).arg(extruder).toStdString());
+        const auto &[unit, filament] = *match;
+        const int slot = filament.value("slot_id").toString().toInt();
+        if (unit.value("id").isNull()) {
+            // New mapping identifies an external spool by its virtual AMS ID.
+            mapping2[index] = QJsonObject{{"ams_id", slot}, {"slot_id", 0}};
+            continue;
+        }
+        const int ams = unit.value("id").toString().toInt();
+        const int amsType = unit.value("ams_type").toInt();
+        int tray;
+        if (amsType == 5) tray = 24 + slot;
+        else if (amsType == 4) tray = ams + slot;
+        else if (amsType >= 1 && amsType <= 3) tray = ams * 4 + slot;
+        else throw std::runtime_error(QString("Unsupported AMS type %1 on unit %2").arg(amsType).arg(ams).toStdString());
+        mapping[index] = tray;
+        mapping2[index] = QJsonObject{{"ams_id", ams}, {"slot_id", slot}};
+    }
+    if (!useAms) {
+        mapping = {};
+        for (int i = 0; i < count; ++i) mapping.append(254);
+        mapping2 = {};
+    }
+    return {useAms, mapping, mapping2};
 }
 
 void BambuFilaments::finish(const QString &error)

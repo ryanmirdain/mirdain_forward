@@ -28,6 +28,8 @@ public:
     void switchOrganization(const QJsonObject &organization, std::function<void(const QString &error)> done);
     // Runs after the organization or its printers change.
     std::function<void()> organizationChanged;
+    // Runs once, when onboarding first completes.
+    std::function<void()> onboardingCompleted;
 
 private:
     using Respond = std::function<void(QHttpServerResponse &&)>;
