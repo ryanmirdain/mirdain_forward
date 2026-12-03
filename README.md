@@ -596,7 +596,9 @@ mirdain_printer_client does. It reads `Metadata/mirdain_filament_bindings.json`
 (version 3) from the plate and the AMS and external-spool inventory from the
 printer's `pushall` status report, then picks the first spool with the same
 material ID, color, and extruder, checking AMS units by ID before external spools.
-This happens before the upload, so a missing filament fails without uploading.
+A sliced filament with no matching spool keeps the plate's own layout: filament N
+goes to global tray N (AMS `N / 4`, slot `N % 4`), while matched filaments keep
+their spools. A printer with no AMS still gets `254` for every filament.
 The start command carries `use_ams`, `ams_mapping` (tray IDs per slice filament,
 `-1` for unused), and, with an AMS, `ams_mapping2`. A printer with no AMS sends
 `use_ams=false` and `254` for every filament. An optional

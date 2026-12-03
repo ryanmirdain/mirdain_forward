@@ -158,7 +158,7 @@ void BambuSendJob::receive(const QJsonObject &report)
             startPrint();
             return;
         }
-        // Match spools before uploading so a missing filament fails fast, as the printer client does.
+        // Match spools before uploading, as the printer client does.
         if (fixedMapping) {
             filaments = *fixedMapping;
         } else {

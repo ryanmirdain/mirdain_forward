@@ -267,9 +267,12 @@ BambuAmsMapping BambuFilaments::resolve(const QByteArray &bindingsJson, const QJ
                 && filament.value("color").toString().toUpper() == color
                 && isInt(filament.value("extruder")) && filament.value("extruder").toInt() == extruder;
         });
-        if (match == spools.end())
-            throw std::runtime_error(QString("Filament %1: no %2 %3 on extruder %4")
-                .arg(index + 1).arg(material, color.isEmpty() ? "None" : color).arg(extruder).toStdString());
+        if (match == spools.end()) {
+            // No loaded spool matches: trust the plate's own layout, filament N on tray N.
+            mapping[index] = index;
+            mapping2[index] = QJsonObject{{"ams_id", index / 4}, {"slot_id", index % 4}};
+            continue;
+        }
         const auto &[unit, filament] = *match;
         const int slot = filament.value("slot_id").toString().toInt();
         if (unit.value("id").isNull()) {

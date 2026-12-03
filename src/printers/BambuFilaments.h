@@ -28,7 +28,8 @@ public:
     // Merges a status delta into a previous "ams", "vt_tray", or "vir_slot" report.
     static QJsonValue merge(const QJsonValue &previous, const QJsonValue &update);
     // Matches the plate's Metadata/mirdain_filament_bindings.json against units() by material,
-    // color, and extruder. colorOverrides maps a filament index ("0") to a #RRGGBB color.
+    // color, and extruder, falling back to filament N on tray N for a filament with no match.
+    // colorOverrides maps a filament index ("0") to a #RRGGBB color.
     static BambuAmsMapping resolve(const QByteArray &bindingsJson, const QJsonArray &units,
         const QJsonObject &colorOverrides);
 
