@@ -54,13 +54,13 @@ void OctoPrintSendJob::send(PrinterFile input)
 {
     file = std::move(input);
     file.filename = file.filename.chopped(6).left(48) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8) + ".gcode";
-    emit progress("Connecting to OctoPrint…");
+    report(SendStage::Connecting, "Connecting to OctoPrint…");
     get("/api/version", [this](int, const QJsonObject &) { checkPrinter(); });
 }
 
 void OctoPrintSendJob::checkPrinter()
 {
-    emit progress("Checking OctoPrint printer…");
+    report(SendStage::Connecting, "Checking OctoPrint printer…");
     get("/api/printer", [this](int status, const QJsonObject &printer) {
         if (status == 409) {
             emit failed("OctoPrint is not connected to the printer. Connect it in OctoPrint before sending.");

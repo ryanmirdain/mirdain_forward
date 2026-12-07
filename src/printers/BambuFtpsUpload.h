@@ -16,7 +16,8 @@ public:
     void stop();
 
 signals:
-    void progress(const QString &message);
+    // Data bytes acknowledged out of total.
+    void progress(const QString &message, qint64 sent, qint64 total);
     void completed();
     void failed(const QString &message);
 
@@ -39,7 +40,10 @@ private:
     bool vsFtpd = false;
     bool dataClosed = false;
     bool stopped = true;
+    bool controlConnected = false;
+    int connectAttempts = 0;
 
+    void connectControl();
     void command(Step next, const QByteArray &value);
     void readReplies();
     void reply(int code, const QByteArray &line);

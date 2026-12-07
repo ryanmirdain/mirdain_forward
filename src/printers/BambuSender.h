@@ -3,6 +3,7 @@
 #include "printers/PrinterSendJob.h"
 #include "printers/BambuFilaments.h"
 #include "printers/BambuFtpsUpload.h"
+#include "printers/BambuMonitor.h"
 
 #include <QMqttClient>
 #include <QSslConfiguration>
@@ -16,6 +17,16 @@ public:
     QString protocol() const override { return "bambu_lan"; }
     PrinterFile::Format fileFormat() const override { return PrinterFile::Format::Gcode3mf; }
     bool supportsAutoLevelBed() const override { return true; }
+    std::unique_ptr<PrinterFilaments> createFilamentsQuery(const QJsonObject &connection,
+        const QString &printerModel) const override
+    {
+        return std::make_unique<BambuFilaments>(connection, printerModel);
+    }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &printerModel) const override
+    {
+        return std::make_unique<BambuMonitor>(connection, printerModel);
+    }
 
 protected:
     int defaultPort() const override { return 8883; }

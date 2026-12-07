@@ -200,9 +200,20 @@ With no `.mirdain` or no printer, the row shows **!** and says why, asking the u
 open the run in the slicer while its session is still open. A run's row is clickable
 only while it has a session: clicking opens that session and its chat in the slicer.
 Before Gwaith creates one, or after it disconnects from it (ending it), the row shows no
-hover or hand cursor and ignores clicks. **Gwaith Activity…** in the menu shows dismissed runs again.
+hover or hand cursor and ignores clicks.
+**Gwaith Activity** in the menu (titled with how many are working) lists every Gwaith
+conversation Forward is running, these runs and MCP clients' `ask_gwaith` alike (one entry
+per conversation, for its latest run), each with an icon for where it stands and what Gwaith
+is doing: the tool it is calling, the heading of its latest reasoning summary, or writing its
+reply; for a drop, also the plate's transfer. Each entry has **Open in Slicer** (its session
+and chat) and **Cancel** (asks Gwaith to stop through `POST …/conversations/{id}/stop`; the
+run then ends as failed, "Cancelled."), and **Show Notifications** brings back dismissed runs.
 `FORWARD_GWAITH_URL` (CMake) sets the Gwaith service; `./build.sh dev` uses
-`http://localhost:8001`.
+`http://localhost:8001`. Drops (`GwaithAutoSlice`) and the MCP server's `ask_gwaith`
+(`McpGwaithRun`) share one Gwaith client, `GwaithConversation`: it attaches files, sends one
+message over the socket, follows the answer, reconnects and catches up from the history, and keeps
+the tools Gwaith called and the `.mirdain` it attached. Each subclass gives only its message and
+reads what it needs from the answer.
 
 On Windows, right-clicking an `.stl` or `.3mf` in Explorer offers **Send to Gwaith**
 with one entry per Forward printer (on Windows 11, under **Show more options**).
@@ -212,6 +223,49 @@ out; the installer deletes it on uninstall (`platform/windows/ShellMenu.cpp`). A
 entry launches `mirdain_forward.exe --gwaith-printer <id> "<file>"`: a running
 Forward takes the file over through `/show`, and each selected file starts its own
 run, without the macOS notes step.
+
+## Claude (MCP)
+
+Forward serves a [Model Context Protocol](https://modelcontextprotocol.io) server at
+`http://127.0.0.1:18744/mcp` (`src/mcp/`), so Claude, or any MCP client on this machine,
+can work with Mirdain through Forward's account: slicing sessions, Gwaith, and the
+organization's Forward printers. It uses MCP's Streamable HTTP transport with plain JSON
+replies (no server-sent events) and is a self-contained module: `McpHost` lists the few
+things it takes from the rest of Forward, and leaving `McpServer` unconstructed removes it.
+
+The menu's **MCP** submenu connects a client. **Connect Claude…** runs the command below
+with `--scope user` (every project), finding `claude` on the PATH or where its installers put
+it, after removing any earlier entry. **Connect Codex…** writes an
+`[mcp_servers.mirdain-forward]` table into `$CODEX_HOME/config.toml` (default
+`~/.codex/config.toml`), replacing an earlier one and keeping the rest of the file. Either
+falls back to copying what connects it when it can't. **Connect Other Client…** copies a
+JSON entry in the common `mcpServers` form (`type`, `url`, `headers`). Forward's popups,
+these included, are `MirdainDialog`s (`src/app/MirdainDialog.h`), its shared dark card style.
+
+```bash
+claude mcp add --transport http mirdain-forward http://127.0.0.1:18744/mcp --header "Authorization: Bearer <token>"
+```
+
+Every request needs that pairing token, created on first use and kept in `printers.json`
+(section `mcp`, key `token`); delete the key to issue a new one. Requests with an `Origin`
+header (browsers) or another `Host` than `127.0.0.1:18744` or `localhost:18744` are refused,
+so web pages cannot reach the tools, including through DNS rebinding.
+
+| Tool | What it does |
+|---|---|
+| `list_printers` | The organization's Forward printers and their `printer_id`. |
+| `create_session` | A blank web slicer session (one empty slice). It never opens the slicer window. |
+| `open_in_slicer` | Shows a session, with its Gwaith chat, in the slicer window. Its description tells the client to use it only when the user asks. |
+| `ask_gwaith` | Sends Gwaith a message about a session (`session_id` is required), in the session's own conversation, the chat its slicer window shows; a session without one gets a new conversation, linked to it first. The tool cannot choose another conversation. Optional `files` (absolute paths to STL, 3MF or STEP files on this computer, at most 20) are uploaded to the conversation first and listed in the message with their attachment IDs, which Gwaith's import takes; other paths are refused. The message carries the same context block as the web slicer's chat. It waits up to `wait_seconds` (default 25, at most 45: MCP clients give up after about a minute) for Gwaith's answer: its reply text, the tools it called, and any `.mirdain` it attached. A turn still running returns `status: "running"` with a `run_id`. |
+| `gwaith_run` | Waits again for a running Gwaith turn, by `run_id` or, if that was lost, by `session_id` (its latest run). Runs are kept until Forward quits. |
+| `send_to_printer` | Sends one plate of a session's sliced output, or of the `.mirdain` a Gwaith run attached, to a Forward printer, through the same path as `/send`. |
+| `stop_gwaith` | Stops a running Gwaith turn, by `run_id` or the latest running one about `session_id`, Forward's auto-slice runs included, as the menu's **Cancel** does (`POST …/conversations/{id}/stop`). Gwaith stops at its next step; the run then ends as failed, "Cancelled.". |
+| `printer_status` | A Forward printer's live status (`PrinterMonitor::status()` without the camera frame and raw report) through the same monitor the slicer's printer page uses, started if there is none and kept while read (it stops after a minute without one). Waits up to 12 s for the printer to report. |
+| `printer_camera` | The printer's latest camera frame, as MCP image content (JPEG), from the same monitor. Waits up to 20 s for a frame. |
+
+`send_to_printer` is marked destructive, so MCP clients ask the user before calling it;
+Forward itself does not ask again. Saved parts are not reachable through MCP: it cannot
+list the parts library or open or print a saved part.
 
 ## Printer settings
 
@@ -271,6 +325,7 @@ src/
     windows/            Windows startup registration and Qt notifications
     generic/            Fallback notifications and unsupported startup
   printers/             Printer settings, senders, and send jobs
+  mcp/                  MCP server for Claude: tools, pairing token, Gwaith runs
 packaging/
   macos/                App bundle Info.plist template
   windows/              Executable resource template
@@ -433,8 +488,12 @@ Use a publicly downloadable or signed URL, or provide
 Only this Authorization header is forwarded to the download URL; it is not sent
 to the printer or saved. Authenticated downloads reject cross-origin redirects.
 The web slicer supplies its session-scoped slicing grant and archive endpoint.
-Omit `slice_id` to send the first slice in the manifest,
-or include `"slice_id": "the-slice-id"` to select one. In either case, it sends
+Omit `slice_id` to send the first slice in the manifest (in version 7 archives, the first
+slice that has been sliced), or include `"slice_id": "the-slice-id"` to select one. Forward
+reads both manifest layouts, each with its own handler in `main.cpp`: up to version 6 a
+slice's output paths, format and bed type are on the slice; in version 7 they are under its
+`complete_slice` (`plates["<n>"].path`), and the bed type comes from the plate package's
+`Metadata/project_settings.config`. In either case, it sends
 plate coordinate 0 (Plate 1 in the slicer).
 
 Success is HTTP 200 with
@@ -475,8 +534,10 @@ seconds. It does not count as a transfer.
 ### Loaded filaments
 
 `POST http://127.0.0.1:18744/filaments` with `{"connection": {…}, "printer_model": "Bambu Lab P1S"}`
-reads the printer's loaded spools (bridge method `filaments` in the slicer window). Only
-`bambu_lan` is supported; other protocols return 400 with `{"code":"unsupported","error":"…"}`.
+reads the printer's loaded spools (bridge method `filaments` in the slicer window). Each
+backend may return a query from `PrinterSender::createFilamentsQuery` (`src/printers/PrinterFilaments.h`).
+Only `bambu_lan` implements one; other protocols return 501 with
+`{"code":"not_implemented","error":"…"}`, and an unknown protocol returns 400.
 Forward connects over LAN MQTT, requests `pushall`, and answers from the full status report
 (`src/printers/BambuFilaments.cpp`, a port of `mirdain_printer_client`'s `_filament_units`).
 `printer_model` is optional; it supplies extruders for P1P/P1S/X1C firmware that omits AMS info.
@@ -493,6 +554,93 @@ Success is HTTP 200 with mirdain_server's `PrinterFilamentUnit` list, external s
 
 `material_id` is Bambu's `tray_info_idx` (`null` when unset) and `color` is `#RRGGBB` or `null`.
 Connection failures and a 15-second timeout return 502 with `{"error":"…"}`.
+
+### Printer monitoring
+
+Three routes keep a live connection to one printer (bridge methods `monitor-start`,
+`monitor-status`, and `monitor-stop` in the slicer window). Each backend may return a monitor
+from `PrinterSender::createMonitor` (`src/printers/PrinterMonitor.h`, which defines the status
+shape and control rules every backend follows). `bambu_lan`, `moonraker`, `octoprint`, `duet`,
+`repetier`, `prusalink`, `ultimaker_api`, `simplyprint`, `esp3d`, and `elegoo_sdcp` implement one;
+the rest (Creality, Flashforge, Dremel, MKS, legacy QIDI, Snapmaker), whose printers have no
+published API, return 501 with `{"code":"not_implemented","error":"…"}`. Monitoring is not a
+transfer, so it runs during one.
+
+- `POST /monitor/start` with `{"connection": {…}, "printer_model": "Bambu Lab P1S"}` opens the
+  connections and returns `{"ok":true,"monitor_id":"bambu-lan://192.168.1.20:8883"}`. The ID is
+  the printer's address, plus its `printer_id` or `printer_slug` where several printers share one
+  (SimplyPrint, Repetier-Server), so there is one monitor per printer: starting it again replaces
+  the monitor, and any new credentials take effect.
+- `POST /monitor/status` with `{"monitor_id": "…"}` returns everything the printer last reported.
+  It returns 404 with `{"code":"not_monitoring"}` for an unknown ID.
+- `POST /monitor/control` with `{"monitor_id": "…", "action": "pause" | "resume" | "stop" | "home"}`
+  or `{"monitor_id": "…", "action": "move", "axis": "x" | "y" | "z" | "e", "distance": 10}` sends a
+  command over the monitor's connection.
+  - A move is relative: up to 100 mm for X, Y, and Z, and 50 mm for E.
+  - `{"ok":true}` means the command was sent; the next status shows its effect.
+  - It returns 409 with `{"error":"…"}` when the printer is not connected, or when a home or move
+    is sent while the printer is printing.
+  - `{"action": "speed", "level": 1 | 2 | 3 | 4}` sets the print's speed profile: silent,
+    standard, sport, or ludicrous. It returns 409 unless a print is running or paused. The status's
+    `job.speed_level` reports the current one.
+  - Bambu sends pause, resume, and stop as print commands, speed as `print_speed`, and home and
+    move as `gcode_line`.
+- `POST /monitor/stop` with `{"monitor_id": "…"}` closes the connections. It always returns
+  `{"ok":true}`.
+
+A monitor whose status has not been fetched for 60 seconds is stopped, so poll at least that
+often. Monitors reconnect on their own five seconds after a failed or dropped connection, and
+keep trying until stopped; the camera reconnects separately. While that happens the status has
+`"connected": false` and `"retrying": true`, `attempt` counts the reconnects since the printer
+last reported, and `error` holds the last failure. Control commands are never retried.
+
+```json
+{"ok":true,"monitor_id":"bambu-lan://192.168.1.20:8883",
+ "connected":true,"retrying":false,"attempt":0,"error":null,"updated_at":1764892800000,"state":"RUNNING",
+ "job":{"name":"Bracket","file":"/data/Metadata/plate_1.gcode","progress":42,"remaining_minutes":31,
+        "layer":12,"total_layers":200,"stage":0,"speed_level":2},
+ "temperatures":{"bed":60,"bed_target":60,"nozzle":220,"nozzle_target":220,"chamber":null},
+ "fans":{"part":"15","aux":"0","chamber":"0","heatbreak":"15"},
+ "errors":{"print_error":0,"hms":[]},
+ "filaments":[…],
+ "camera":{"connected":true,"image":"data:image/jpeg;base64,…","captured_at":1764892799000,"error":null},
+ "capabilities":{"move":true,"speed":true,"camera":true,"z":"bed"},
+ "report":{…}}
+```
+
+Fields are `null` until the printer reports them. `state` uses Bambu's names (IDLE, PREPARE,
+RUNNING, PAUSE, FINISH, FAILED), to which the other backends map their printers' states.
+`capabilities` says what `/monitor/control` takes for this printer: `move` (home and jogging),
+`speed`, and whether there's a `camera`; a command the printer doesn't support returns 409. `z`
+is what Z moves: `"bed"` where Z+ lowers the bed (Bambu P1, X1, H2, UltiMaker), `"head"` where Z+
+raises the toolhead (A1, Klipper, Prusa, most others). Printers with a feed-rate percentage take
+speed levels as 50, 100, 124, and 166 %. `filaments` has the same format as
+`/filaments`. `report` is Bambu's whole `print` report, merged from the deltas that P1 and A1
+printers send between full reports.
+
+Bambu's monitor (`src/printers/BambuMonitor.cpp`) holds one LAN MQTT session and requests
+`pushall` once it subscribes. The first full report chooses the camera:
+
+- P1 and A1 printers stream JPEG frames over TLS on port 6000 (`src/printers/BambuCamera.cpp`).
+- Printers that report an RTSP `ipcam.rtsp_url`, such as X1 and H2, get a `camera.error`
+  instead, because Forward does not read RTSP.
+
+The other backends poll their printer's HTTP API every 2 seconds (SimplyPrint every 3), or hold
+its WebSocket. Cameras are JPEG snapshots refreshed about every 1.5 seconds, where the printer
+has one. None of these has been tried on a real printer yet; the OctoPrint, UltiMaker, Repetier,
+and ELEGOO details were checked against those projects' source and published clients.
+
+| Backend | Status from | Controls | Camera |
+|---|---|---|---|
+| `moonraker` (`MoonrakerMonitor.cpp`) | `printer/objects/query`; layers when the G-code sets them; a temperature sensor named "chamber" | pause, resume, cancel; home and jogs (refused on unhomed axes, wrapped in `SAVE_GCODE_STATE`), `M220` speed | the first Moonraker webcam's snapshot URL |
+| `octoprint` (`OctoPrintMonitor.cpp`) | `/api/job` and `/api/printer` (a 409 means OctoPrint isn't operational: unconnected, or in an error state the job report describes) | job pause/cancel; printhead home and jog, tool extrude, feed rate. OctoPrint can't report the feed rate, so `speed_level` is the last one Forward set | OctoPrint's own `/downloads/camera/current` with the API key, when `/api/settings` shows an enabled webcam that takes snapshots (needs the WEBCAM permission) |
+| `duet` (`DuetMonitor.cpp`) | the object model through `rr_model` (standalone) or `/machine/status` (SBC) | G-code: `M25`, `M24`, home, jogs, `M220`. Stop pauses first and sends `M0` once paused, because RRF cancels only a paused print | none |
+| `repetier` (`RepetierMonitor.cpp`) | `listPrinter` and `stateList` for the printer's slug | `@pause`, `continueJob`, `stopJob`, `setSpeedMultiply`; home and jogs through `send`. Moves are refused while a print is paused, because Marlin keeps a jog's G90/M83 when the print resumes | the server's snapshot proxy, `/printer/camjpg/<slug>?cam=0`, falling back to the first webcam's `staticUrl` |
+| `prusalink` (`PrusaMonitor.cpp`) | `/api/v1/status`, and `/api/v1/job` for the file name | pause, resume, stop through `/api/v1/job/{id}`; no moves or speed (PrusaLink has no G-code endpoint) | `/api/v1/cameras/snap`, which few printers serve |
+| `ultimaker_api` (`UltimakerMonitor.cpp`) | `/api/v1/printer` and `/api/v1/print_job`; loaded materials per extruder (without IDs or colors) | `/api/v1/print_job/state` with Digest auth, using `auth_id`/`auth_key` or the credentials a send got approved on the touchscreen (kept for the process, by address); no moves or speed | `/api/v1/camera/0/snapshot` |
+| `simplyprint` (`SimplyPrintMonitor.cpp`) | `printers/Get?pid=` on the cloud API, within its rate limit | `printers/actions/Pause`, `Resume`, `Cancel`; home and jogs through `SendGcode` (Print Farm plan, idle printers only); no speed | none (SimplyPrint has no live frame) |
+| `esp3d` (`Esp3dMonitor.cpp`) | `M105`, `M27`, `M114`, `M220` through `/command`, read back from the WebUI terminal WebSocket (`websocket_port`, default the HTTP port + 1); a paused SD print looks like a running one | `M25`, `M24`, `M524`, home, jogs, `M220` | none |
+| `elegoo_sdcp` (`ElegooMonitor.cpp`) | SDCP status pushed over the WebSocket on port 3030 after UDP discovery, also requested (Cmd 0) with each 10-second heartbeat because idle printers can stop pushing. FDM fields and status codes follow ELEGOO's own SDK (elegoo-link); print time is in seconds | SDCP commands 129, 131, 130 (pause, resume, stop); speed with Cmd 403 `PrintSpeedPct` at ELEGOO's presets (50, 100, 130, 160 %). No moves: ELEGOO's motion commands are unconfirmed, and a wrong command can crash the firmware mid-print | the MJPEG stream on port 3031 (turned on with Cmd 386), held open, keeping the latest frame |
 
 ## Connection protocols
 
@@ -596,6 +744,9 @@ mirdain_printer_client does. It reads `Metadata/mirdain_filament_bindings.json`
 (version 3) from the plate and the AMS and external-spool inventory from the
 printer's `pushall` status report, then picks the first spool with the same
 material ID, color, and extruder, checking AMS units by ID before external spools.
+Failing that, a binding with a `type` takes the closest-colored spool on its
+extruder whose `tray_type` matches it (ignoring case, a finish such as
+`PLA Matte` counting as PLA), within CIE76 delta E 15.
 A sliced filament with no matching spool keeps the plate's own layout: filament N
 goes to global tray N (AMS `N / 4`, slot `N % 4`), while matched filaments keep
 their spools. A printer with no AMS still gets `254` for every filament.

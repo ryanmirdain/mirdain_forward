@@ -31,6 +31,7 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/app/AppConfig.h src/app/AppConfig.cpp
     src/app/AppPreferences.h src/app/AppPreferences.cpp
     src/app/Notifications.h src/app/Notifications.cpp
+    src/app/MirdainDialog.h src/app/MirdainDialog.cpp
     src/app/Account.h src/app/Account.cpp
     src/app/LocalAddress.h
     src/app/SetupServer.h src/app/SetupServer.cpp
@@ -41,6 +42,8 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/printers/PrinterSettings.h src/printers/PrinterSettings.cpp
     src/printers/PrinterSendJob.h
     src/printers/PrinterSender.h src/printers/PrinterSender.cpp
+    src/printers/PrinterFilaments.h
+    src/printers/PrinterMonitor.h
     src/printers/ElegooSender.h src/printers/ElegooSender.cpp
     src/printers/PrusaSender.h src/printers/PrusaSender.cpp
     src/printers/PrusaBgcode.h src/printers/PrusaBgcode.cpp
@@ -48,6 +51,17 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/printers/BambuDiscovery.h src/printers/BambuDiscovery.cpp
     src/printers/BambuFtpsUpload.h src/printers/BambuFtpsUpload.cpp
     src/printers/BambuFilaments.h src/printers/BambuFilaments.cpp
+    src/printers/BambuMonitor.h src/printers/BambuMonitor.cpp
+    src/printers/BambuCamera.h src/printers/BambuCamera.cpp
+    src/printers/MoonrakerMonitor.h src/printers/MoonrakerMonitor.cpp
+    src/printers/OctoPrintMonitor.h src/printers/OctoPrintMonitor.cpp
+    src/printers/DuetMonitor.h src/printers/DuetMonitor.cpp
+    src/printers/RepetierMonitor.h src/printers/RepetierMonitor.cpp
+    src/printers/PrusaMonitor.h src/printers/PrusaMonitor.cpp
+    src/printers/UltimakerMonitor.h src/printers/UltimakerMonitor.cpp
+    src/printers/SimplyPrintMonitor.h src/printers/SimplyPrintMonitor.cpp
+    src/printers/Esp3dMonitor.h src/printers/Esp3dMonitor.cpp
+    src/printers/ElegooMonitor.h src/printers/ElegooMonitor.cpp
     src/printers/BambuMqtt.h
     src/printers/UploadProgress.h src/printers/UploadProgress.cpp
     src/printers/MoonrakerSender.h src/printers/MoonrakerSender.cpp
@@ -69,8 +83,13 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/platform/DragWatcher.h
     src/platform/NotificationOverlay.h
     src/platform/ShellMenu.h
+    src/gwaith/GwaithConversation.h src/gwaith/GwaithConversation.cpp
     src/gwaith/GwaithAutoSlice.h src/gwaith/GwaithAutoSlice.cpp
     src/gwaith/GwaithRuns.h src/gwaith/GwaithRuns.cpp
+    src/mcp/McpHost.h
+    src/mcp/McpServer.h src/mcp/McpServer.cpp
+    src/mcp/McpTools.h src/mcp/McpTools.cpp
+    src/mcp/McpGwaithRun.h src/mcp/McpGwaithRun.cpp
 )
 qt_add_resources(mirdain_forward assets PREFIX "/" FILES
     assets/mirdain-mark.png

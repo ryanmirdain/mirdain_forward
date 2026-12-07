@@ -127,6 +127,15 @@ static NSTextField *headerLabel(NSString *text, NSFont *font, NSColor *color, CG
 
 @end
 
+// The printers card's ×: closes the card when a missed mouse-up leaves it up after a drag.
+@interface CardClose : NSObject
+@property (copy) void (^close)(void);
+@end
+
+@implementation CardClose
+- (void)dismiss:(id)sender { _close(); }
+@end
+
 // Edits the notes field. Unlike the standard field editor it takes no drops, so models dragged
 // over the field fall through to the card instead of pasting their paths into the notes.
 @interface NotesEditor : NSTextView
@@ -323,6 +332,8 @@ struct DragWatcher::Impl {
     // Asking for notes after a drop: the panel stays up through mouse-ups and ignores new drags.
     bool prompting = false;
     DropNotes *notes = nil;
+    // The button keeps only a weak reference to its target.
+    CardClose *cardClose = nil;
     // The drop being prepared: its models, which more drops on the notes card add to, and printer.
     QStringList files;
     Target fileTarget;
@@ -347,7 +358,8 @@ NSView *DragWatcher::Impl::layout(const QList<Target> &printers)
     const auto boxes = printers.isEmpty() ? QList<Target>{Target{}} : printers;
     // The header says what a drop does: Gwaith slices the models and prints them.
     const CGFloat textWidth = CardWidth - 2 * HeaderInset;
-    auto *title = headerLabel(@"Slice & Send", aileron(true, 14), Text(), textWidth);
+    // Narrowed to clear the × beside it.
+    auto *title = headerLabel(@"Slice & Send", aileron(true, 14), Text(), textWidth - 20);
     auto *detail = headerLabel(@"Drop models on a printer. Gwaith slices them and starts the print.",
         aileron(false, 12), Muted(), textWidth);
     const CGFloat header = Padding + 2 + title.frame.size.height + 2 + detail.frame.size.height + 10;
@@ -358,6 +370,17 @@ NSView *DragWatcher::Impl::layout(const QList<Target> &printers)
     [detail setFrameOrigin:NSMakePoint(HeaderInset, NSMaxY(title.frame) + 2)];
     [content addSubview:title];
     [content addSubview:detail];
+    if (!cardClose) {
+        cardClose = [[CardClose alloc] init];
+        cardClose.close = ^{ hide(); };
+    }
+    auto *close = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"]
+        target:cardClose action:@selector(dismiss:)];
+    close.bordered = NO;
+    close.contentTintColor = Muted();
+    close.toolTip = @"Close";
+    close.frame = NSMakeRect(CardWidth - Padding - 18, Padding, 18, 18);
+    [content addSubview:close];
     CGFloat y = header;
     // By value: the drop block keeps its own copy, since boxes is gone by the time of a drop.
     for (const Target target : boxes) {

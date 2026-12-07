@@ -1,4 +1,5 @@
 #include "platform/SlicerWindow.h"
+#include "app/MirdainDialog.h"
 
 #include <QJsonDocument>
 
@@ -49,6 +50,12 @@ static constexpr CGFloat HeaderHeight = 51;
     bool _reportBugAvailable;
     // The window's frame before full screen, which leaving full screen zooms back to.
     NSRect _windowedFrame;
+    // The page's web view tabs: native web views over the slicer, by the page's id for each.
+    NSMutableDictionary<NSString *, WKWebView *> *_embeds;
+    // Downloads started in web view tabs, and the temporary file each model among them saves to,
+    // which then opens in a new slicer session.
+    NSHashTable<WKDownload *> *_embedDownloads;
+    NSMapTable<WKDownload *, NSURL *> *_modelDownloads;
 }
 
 - (instancetype)initWithImpl:(SlicerWindow::Impl *)impl
@@ -57,8 +64,28 @@ static constexpr CGFloat HeaderHeight = 51;
     _impl = impl;
     _openedFiles = [NSMutableArray array];
     _gwaithDrops = [NSMutableArray array];
+    _embeds = [NSMutableDictionary dictionary];
+    _embedDownloads = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory];
+    _modelDownloads = [NSMapTable strongToStrongObjectsMapTable];
+    // Hide Mirdain Slicer (Command-H) hides the window with the app.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appHiddenChanged:)
+        name:NSApplicationDidHideNotification object:NSApp];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appHiddenChanged:)
+        name:NSApplicationDidUnhideNotification object:NSApp];
     return self;
 }
+
+- (bool)visible
+{
+    return _window.isVisible && !_window.isMiniaturized && !NSApp.hidden;
+}
+
+- (void)visibilityChanged
+{
+    if (_impl->owner->visibilityChanged) _impl->owner->visibilityChanged();
+}
+
+- (void)appHiddenChanged:(NSNotification *)notification { [self visibilityChanged]; }
 
 - (bool)allows:(NSURL *)url
 {
@@ -77,6 +104,7 @@ static constexpr CGFloat HeaderHeight = 51;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    [self visibilityChanged];
 }
 
 - (void)showURL:(NSURL *)url
@@ -207,12 +235,26 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
 // an accessory app); the kept web view then shows white when it reopens, so load the page again.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
 {
+    if (webView != _webView) {
+        [webView reload];
+        return;
+    }
     [self load:webView.URL ?: _requestedURL];
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
+    if (webView != _webView) return;
     if (_window.styleMask & NSWindowStyleMaskFullScreen) [self setFullScreen:true];
+}
+
+// Queues models as opened files and has the page open a new session tab, which asks for them
+// once it loads. A slicer without mirdainForwardNewSession takes them in its current tab.
+- (void)openFilesInNewSession:(NSArray<NSURL *> *)urls
+{
+    [_openedFiles addObjectsFromArray:urls];
+    [_webView evaluateJavaScript:@"window.mirdainForwardNewSession?.() || window.dispatchEvent(new Event('mirdainforwardopen'))"
+        completionHandler:nil];
 }
 
 - (void)openFiles:(NSArray<NSURL *> *)urls gwaithPrinter:(NSString *)printer
@@ -345,7 +387,14 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
     [self windowDidResignKey:notification];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     if (_impl->owner->closed) _impl->owner->closed();
+    // The window is still visible until it finishes closing.
+    __weak SlicerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf visibilityChanged]; });
 }
+
+- (void)windowDidMiniaturize:(NSNotification *)notification { [self visibilityChanged]; }
+
+- (void)windowDidDeminiaturize:(NSNotification *)notification { [self visibilityChanged]; }
 
 // MARK: Navigation
 
@@ -354,6 +403,20 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
 {
     if (action.shouldPerformDownload) {
         decisionHandler(WKNavigationActionPolicyDownload);
+        return;
+    }
+    // A web view tab browses its site freely, and downloads the model behind an Open in slicer link.
+    if (webView != _webView) {
+        const auto file = slicerLinkFile(QUrl::fromNSURL(action.request.URL));
+        if (file.isEmpty()) {
+            decisionHandler(WKNavigationActionPolicyAllow);
+            return;
+        }
+        decisionHandler(WKNavigationActionPolicyCancel);
+        [webView startDownloadUsingRequest:[NSURLRequest requestWithURL:file.toNSURL()] completionHandler:^(WKDownload *download) {
+            [self->_embedDownloads addObject:download];
+            download.delegate = self;
+        }];
         return;
     }
     NSURL *url = action.request.URL;
@@ -367,7 +430,11 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
         decisionHandler(WKNavigationActionPolicyCancel);
         return;
     }
-    if (action.targetFrame.isMainFrame) _requestedURL = url;
+    if (action.targetFrame.isMainFrame) {
+        _requestedURL = url;
+        // The page that owned the web view tabs is going away.
+        [self closeEmbeds];
+    }
     decisionHandler(WKNavigationActionPolicyAllow);
 }
 
@@ -377,18 +444,84 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
     auto *http = [response.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response.response : nil;
     NSString *disposition = [http valueForHTTPHeaderField:@"Content-Disposition"];
     const bool attachment = [disposition.lowercaseString hasPrefix:@"attachment"];
-    decisionHandler(attachment || !response.canShowMIMEType ? WKNavigationResponsePolicyDownload
+    // A web view tab downloads models even when it could show them, such as an STL served as text.
+    const bool model = webView != _webView && isModelFile(QString::fromNSString(response.response.suggestedFilename));
+    decisionHandler(attachment || model || !response.canShowMIMEType ? WKNavigationResponsePolicyDownload
                                                             : WKNavigationResponsePolicyAllow);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
     forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features
 {
-    // window.open and target=_blank: slicer pages replace this one, everything else opens in the browser.
+    // window.open and target=_blank: slicer pages replace this one, everything else opens in the
+    // browser. A web view tab opens them in itself.
     NSURL *url = action.request.URL;
-    if ([self allows:url]) [webView loadRequest:action.request];
+    if (webView != _webView || [self allows:url]) [webView loadRequest:action.request];
     else openExternally(url);
     return nil;
+}
+
+// MARK: Web view tabs
+
+// Creates the tab's web view at its url the first time, then moves it to the page's rect, in CSS
+// pixels from the page's top left, and shows or hides it.
+- (void)updateEmbed:(NSDictionary *)body
+{
+    NSString *key = [body[@"id"] description];
+    WKWebView *embed = _embeds[key];
+    if (!embed) {
+        NSURL *url = [NSURL URLWithString:[body[@"url"] description]];
+        if (![url.scheme isEqualToString:@"https"] && ![url.scheme isEqualToString:@"http"]) return;
+        auto *configuration = [[WKWebViewConfiguration alloc] init];
+        configuration.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+        embed = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
+        embed.navigationDelegate = self;
+        embed.UIDelegate = self;
+        embed.allowsBackForwardNavigationGestures = YES;
+        embed.hidden = YES;
+        [_webView addSubview:embed];
+        _embeds[key] = embed;
+        [embed loadRequest:[NSURLRequest requestWithURL:url]];
+    }
+    const CGFloat zoom = _webView.pageZoom;
+    const CGFloat width = [body[@"width"] doubleValue] * zoom, height = [body[@"height"] doubleValue] * zoom;
+    const CGFloat x = [body[@"x"] doubleValue] * zoom, top = [body[@"y"] doubleValue] * zoom;
+    embed.frame = NSMakeRect(x, _webView.isFlipped ? top : _webView.bounds.size.height - top - height, width, height);
+    embed.hidden = ![body[@"visible"] boolValue];
+}
+
+// Answers with a JPEG data URL of what the tab's web view shows, which the page draws in its
+// place while its own menus are open; 404 while the view has nothing to show.
+- (void)snapshotEmbed:(NSString *)key reply:(void (^)(id, NSString *))replyHandler
+{
+    WKWebView *embed = _embeds[key];
+    if (!embed || embed.hidden) {
+        replyHandler(@{@"status": @404, @"body": @{}}, nil);
+        return;
+    }
+    [embed takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *) {
+        CGImageRef pixels = [image CGImageForProposedRect:nil context:nil hints:nil];
+        if (!pixels) {
+            replyHandler(@{@"status": @404, @"body": @{}}, nil);
+            return;
+        }
+        NSData *jpeg = [[[NSBitmapImageRep alloc] initWithCGImage:pixels] representationUsingType:NSBitmapImageFileTypeJPEG
+            properties:@{NSImageCompressionFactor: @0.7}];
+        NSString *url = [@"data:image/jpeg;base64," stringByAppendingString:[jpeg base64EncodedStringWithOptions:0]];
+        replyHandler(@{@"status": @200, @"body": @{@"image": url}}, nil);
+    }];
+}
+
+- (void)closeEmbed:(NSString *)key
+{
+    [_embeds[key] removeFromSuperview];
+    [_embeds removeObjectForKey:key];
+}
+
+- (void)closeEmbeds
+{
+    for (WKWebView *embed in _embeds.allValues) [embed removeFromSuperview];
+    [_embeds removeAllObjects];
 }
 
 // MARK: Files
@@ -396,7 +529,7 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
     initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler
 {
-    if (_answering.count) {
+    if (_answering.count && webView == _webView) {
         NSMutableArray<NSURL *> *queue = _answering;
         _answering = nil;
         NSArray<NSURL *> *files = parameters.allowsMultipleSelection ? [queue copy] : @[queue.firstObject];
@@ -415,17 +548,28 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
 
 - (void)webView:(WKWebView *)webView navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download
 {
+    if (webView != _webView) [_embedDownloads addObject:download];
     download.delegate = self;
 }
 
 - (void)webView:(WKWebView *)webView navigationResponse:(WKNavigationResponse *)response didBecomeDownload:(WKDownload *)download
 {
+    if (webView != _webView) [_embedDownloads addObject:download];
     download.delegate = self;
 }
 
 - (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
     suggestedFilename:(NSString *)filename completionHandler:(void (^)(NSURL *))completionHandler
 {
+    // A model from a web view tab saves to a temporary file, which opens in a new session.
+    const bool embed = [_embedDownloads containsObject:download];
+    [_embedDownloads removeObject:download];
+    if (embed && isModelFile(QString::fromNSString(filename))) {
+        NSURL *destination = [NSURL fileURLWithPath:modelDownloadPath(QString::fromNSString(filename)).toNSString()];
+        [_modelDownloads setObject:destination forKey:download];
+        completionHandler(destination);
+        return;
+    }
     NSURL *folder = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
     NSString *name = filename.lastPathComponent.length ? filename.lastPathComponent : @"download";
     NSURL *destination = [folder URLByAppendingPathComponent:name];
@@ -437,9 +581,19 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
     completionHandler(destination);
 }
 
+- (void)downloadDidFinish:(WKDownload *)download
+{
+    NSURL *model = [_modelDownloads objectForKey:download];
+    if (!model) return;
+    [_modelDownloads removeObjectForKey:download];
+    [self openFilesInNewSession:@[model]];
+}
+
 - (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData
 {
-    [[NSAlert alertWithError:error] beginSheetModalForWindow:_window completionHandler:nil];
+    [_embedDownloads removeObject:download];
+    [_modelDownloads removeObjectForKey:download];
+    MirdainDialog::show({"Download failed", QString::fromNSString(error.localizedDescription), MirdainDialog::Kind::Warning});
 }
 
 // MARK: Bridge
@@ -471,6 +625,18 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
         _closeAvailable = [body[@"close"] boolValue];
         _reportBugAvailable = [body[@"reportBug"] boolValue];
         replyHandler(@{@"status": @200, @"body": @{}}, nil);
+        return;
+    }
+    if ([method isEqualToString:@"webView"] || [method isEqualToString:@"closeWebView"]) {
+        NSDictionary *body = [payload[@"body"] isKindOfClass:[NSDictionary class]] ? payload[@"body"] : @{};
+        if ([method isEqualToString:@"webView"]) [self updateEmbed:body];
+        else [self closeEmbed:[body[@"id"] description]];
+        replyHandler(@{@"status": @200, @"body": @{}}, nil);
+        return;
+    }
+    if ([method isEqualToString:@"snapshotWebView"]) {
+        NSDictionary *body = [payload[@"body"] isKindOfClass:[NSDictionary class]] ? payload[@"body"] : @{};
+        [self snapshotEmbed:[body[@"id"] description] reply:replyHandler];
         return;
     }
     if ([method isEqualToString:@"requestOpenedFiles"]) {
@@ -515,6 +681,8 @@ void SlicerWindow::show() { [impl->controller show]; }
 void SlicerWindow::showPage(const QUrl &page) { [impl->controller showURL:page.toNSURL()]; }
 
 bool SlicerWindow::showingSlicer() const { return [impl->controller showingSlicer]; }
+
+bool SlicerWindow::visible() const { return [impl->controller visible]; }
 
 void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 {

@@ -1,8 +1,8 @@
 #include "printers/PrusaSender.h"
 #include "printers/PrusaBgcode.h"
+#include "printers/UploadProgress.h"
 
 #include <QAuthenticator>
-#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHttpMultiPart>
 #include <QJsonArray>
@@ -83,7 +83,7 @@ void PrusaSendJob::send(PrinterFile input)
     file = std::move(input);
     // Buddy firmware has a 168-byte URL buffer; archive member names can exceed it.
     file.filename = file.filename.chopped(6).left(32) + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".gcode";
-    emit progress("Connecting to PrusaLink…");
+    report(SendStage::Connecting, "Connecting to PrusaLink…");
     get("/api/version", [this](const QJsonObject &version) {
         modern = version.value("capabilities").toObject().value("upload-by-put").toBool();
         binaryGcode = modern && QVersionNumber::fromString(version.value("firmware").toString()) >= QVersionNumber(5, 1, 0);
@@ -93,7 +93,7 @@ void PrusaSendJob::send(PrinterFile input)
 
 void PrusaSendJob::checkPrinter()
 {
-    emit progress("Checking Prusa printer…");
+    report(SendStage::Connecting, "Checking Prusa printer…");
     get(modern ? "/api/v1/status" : "/api/printer", [this](const QJsonObject &status) {
         bool ready;
         if (modern) {
@@ -115,7 +115,7 @@ void PrusaSendJob::checkPrinter()
 
 void PrusaSendJob::chooseStorage()
 {
-    emit progress("Selecting Prusa storage…");
+    report(SendStage::Connecting, "Selecting Prusa storage…");
     if (!modern) {
         if (storage.isEmpty()) storage = "local";
         if (storage != "local" && storage != "sdcard") {
@@ -147,7 +147,7 @@ void PrusaSendJob::prepareUpload()
         upload();
         return;
     }
-    emit progress("Compressing Prusa G-code to BGCODE…");
+    report(SendStage::Preparing, "Compressing Prusa G-code to BGCODE…");
     using CompressionResult = std::pair<QByteArray, QString>;
     auto *watcher = new QFutureWatcher<CompressionResult>(this);
     connect(watcher, &QFutureWatcher<CompressionResult>::finished, this, [this, watcher] {
@@ -174,8 +174,6 @@ void PrusaSendJob::prepareUpload()
 void PrusaSendJob::upload()
 {
     const auto uploadName = binaryGcode ? QString("Prusa BGCODE") : QString("Prusa");
-    emit progress(QString("Uploading %1… 0% · 0.0/%2 MiB · 0 KiB/s")
-        .arg(uploadName).arg(file.data.size() / 1048576.0, 0, 'f', 1));
     QNetworkReply *reply;
     if (modern) {
         auto upload = request("/api/v1/files/" + storage + "/" + file.filename);
@@ -200,24 +198,7 @@ void PrusaSendJob::upload()
         reply = network.post(request("/api/files/" + storage), form);
         form->setParent(reply);
     }
-    QElapsedTimer progressClock;
-    progressClock.start();
-    connect(reply, &QNetworkReply::uploadProgress, this,
-        [this, uploadName, progressClock, lastProgressBytes = qint64(0)](qint64 sent, qint64 total) mutable {
-            if (total <= 0) return;
-            if (sent == total) {
-                emit progress("Prusa upload complete - Waiting for print response…");
-                return;
-            }
-            const auto elapsed = progressClock.elapsed();
-            if (elapsed < 1000) return;
-            const double kibPerSecond = qMax<qint64>(0, sent - lastProgressBytes) * 1000.0 / elapsed / 1024;
-            lastProgressBytes = sent;
-            progressClock.restart();
-            emit progress(QString("Uploading %1… %2% · %3/%4 MiB · %5 KiB/s")
-                .arg(uploadName).arg(int(sent * 100 / total)).arg(sent / 1048576.0, 0, 'f', 1)
-                .arg(total / 1048576.0, 0, 'f', 1).arg(kibPerSecond, 0, 'f', 0));
-        });
+    reportUploadProgress(this, reply, uploadName, file.data.size());
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         if (accepted(reply)) emit completed();
     });

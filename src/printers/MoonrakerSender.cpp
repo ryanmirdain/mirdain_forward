@@ -54,7 +54,7 @@ void MoonrakerSendJob::send(PrinterFile input)
     file = std::move(input);
     // Moonraker overwrites same-named files; a unique name never replaces another queued or saved job.
     file.filename = file.filename.chopped(6).left(48) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8) + ".gcode";
-    emit progress("Connecting to Moonraker…");
+    report(SendStage::Connecting, "Connecting to Moonraker…");
     get("/printer/info", {}, [this](const QJsonObject &info) {
         const auto state = info.value("state").toString();
         if (state != "ready") {
@@ -68,7 +68,7 @@ void MoonrakerSendJob::send(PrinterFile input)
 
 void MoonrakerSendJob::checkPrinter()
 {
-    emit progress("Checking Klipper printer…");
+    report(SendStage::Connecting, "Checking Klipper printer…");
     get("/printer/objects/query", "print_stats=state", [this](const QJsonObject &result) {
         const auto state = result.value("status").toObject().value("print_stats").toObject().value("state").toString();
         if (state != "standby" && state != "complete" && state != "cancelled" && state != "error") {

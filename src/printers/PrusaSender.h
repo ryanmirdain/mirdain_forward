@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/PrusaMonitor.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -11,6 +12,11 @@
 class PrusaSender : public PrinterSender {
 public:
     QString protocol() const override { return "prusalink"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<PrusaMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 80; }

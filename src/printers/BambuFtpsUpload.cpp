@@ -1,4 +1,5 @@
 #include "printers/BambuFtpsUpload.h"
+#include "printers/BambuDiscovery.h"
 
 #include <QNetworkProxy>
 #include <QRegularExpression>
@@ -16,7 +17,18 @@ BambuFtpsUpload::BambuFtpsUpload(QObject *parent) : QObject(parent)
     connect(&timeout, &QTimer::timeout, this, [this] { fail("connection or transfer stalled."); });
     connect(&progressTimer, &QTimer::timeout, this, &BambuFtpsUpload::reportProgress);
     connect(&control, &QSslSocket::readyRead, this, &BambuFtpsUpload::readReplies);
-    connect(&control, &QSslSocket::errorOccurred, this, [this] { fail(control.errorString()); });
+    connect(&control, &QSslSocket::connected, this, [this] { controlConnected = true; });
+    connect(&control, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
+        // Before the control connection opens, an unreachable printer may be asleep: wake it and retry.
+        if (!controlConnected && error != QAbstractSocket::ConnectionRefusedError
+                && error != QAbstractSocket::HostNotFoundError && connectAttempts < BambuWakeAttempts) {
+            control.abort();
+            wakeBambu(url.host());
+            QTimer::singleShot(BambuWakeDelay, this, [this] { if (!stopped) connectControl(); });
+            return;
+        }
+        fail(control.errorString());
+    });
     connect(&data, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
         if (dataClosed && error == QAbstractSocket::RemoteHostClosedError) return;
         fail(data.errorString());
@@ -61,6 +73,14 @@ void BambuFtpsUpload::start(const QUrl &endpoint, const QString &code, const QSt
     control.setSslConfiguration(tls);
     control.setProxy(QNetworkProxy::NoProxy);
     data.setProxy(QNetworkProxy::NoProxy);
+    connectAttempts = 0;
+    controlConnected = false;
+    connectControl();
+}
+
+void BambuFtpsUpload::connectControl()
+{
+    ++connectAttempts;
     timeout.start(15000);
     control.connectToHostEncrypted(url.host(), url.port());
 }
@@ -189,7 +209,7 @@ void BambuFtpsUpload::writeData()
     if (offset != archive.size() || data.bytesToWrite() || data.encryptedBytesToWrite()) return;
     dataClosed = true;
     progressTimer.stop();
-    emit progress("Waiting for Bambu FTPS upload confirmation…");
+    emit progress("Waiting for Bambu FTPS upload confirmation…", archive.size(), archive.size());
     // Port the printer client's storbinary_bambu workaround: P1P hangs on
     // TLS unwrap, while vsFTPd needs close_notify to accept the upload.
     if (vsFtpd) data.disconnectFromHost();
@@ -208,5 +228,5 @@ void BambuFtpsUpload::reportProgress()
     const int percent = archive.isEmpty() ? 100 : int(sent * 100 / archive.size());
     emit progress(QString("Uploading Bambu… %1% · %2/%3 MiB · %4 KiB/s")
         .arg(percent).arg(sent / 1048576.0, 0, 'f', 1)
-        .arg(archive.size() / 1048576.0, 0, 'f', 1).arg(kibPerSecond, 0, 'f', 0));
+        .arg(archive.size() / 1048576.0, 0, 'f', 1).arg(kibPerSecond, 0, 'f', 0), sent, archive.size());
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/RepetierMonitor.h"
 
 #include <QNetworkAccessManager>
 
@@ -8,6 +9,11 @@
 class RepetierSender : public PrinterSender {
 public:
     QString protocol() const override { return "repetier"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<RepetierMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 3344; }

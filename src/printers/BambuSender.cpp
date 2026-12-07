@@ -1,5 +1,6 @@
 #include "printers/BambuSender.h"
 #include "archive/ZipArchive.h"
+#include "printers/BambuDiscovery.h"
 #include "printers/BambuMqtt.h"
 
 #include <QBuffer>
@@ -76,7 +77,7 @@ void BambuSendJob::send(PrinterFile input)
     const bool root = model == "Bambu Lab H2D" || model == "Bambu Lab X2D";
     printUrlPrefix = root ? "ftp:///" : "file:///sdcard/cache/";
     if (model == "Bambu Lab P1P" || model == "Bambu Lab P1S") startTimeout = 180000;
-    emit progress("Connecting to Bambu LAN…");
+    report(SendStage::Connecting, "Connecting to Bambu LAN…");
     connect(&mqtt, &QMqttClient::connected, this, [this] {
         connected = true;
         auto *subscription = mqtt.subscribe(QMqttTopicFilter("device/" + serial + "/report"));
@@ -101,11 +102,10 @@ void BambuSendJob::send(PrinterFile input)
         // A failed connection attempt. Qt reports the error after the state change.
         QTimer::singleShot(0, this, [this] {
             if (done) return;
-            // An idle P1P's Wi-Fi can sleep, failing the first attempts with Host unreachable
-            // until the network wakes it.
-            if (mqtt.error() == QMqttClient::TransportInvalid && connectAttempts < 4) {
-                emit progress("Waking the Bambu printer…");
-                QTimer::singleShot(2000, this, [this] { if (!done) connectMqtt(); });
+            if (mqtt.error() == QMqttClient::TransportInvalid && connectAttempts < BambuWakeAttempts) {
+                report(SendStage::Connecting, "Waking the Bambu printer…");
+                wakeBambu(mqtt.hostname());
+                QTimer::singleShot(BambuWakeDelay, this, [this] { if (!done) connectMqtt(); });
                 return;
             }
             finish(bambuMqttError(mqtt, mqtt.error()));
@@ -187,13 +187,13 @@ void BambuSendJob::receive(const QJsonObject &report)
 void BambuSendJob::upload()
 {
     timeout.stop();
-    emit progress("Uploading Bambu plate over FTPS…");
-    connect(&transfer, &BambuFtpsUpload::progress, this, &PrinterSendJob::progress);
+    reportUpload("Uploading Bambu plate over FTPS…", 0, file.data.size());
+    connect(&transfer, &BambuFtpsUpload::progress, this, &PrinterSendJob::reportUpload);
     connect(&transfer, &BambuFtpsUpload::failed, this, &BambuSendJob::finish);
     connect(&transfer, &BambuFtpsUpload::completed, this, [this] {
         if (done) return;
         uploaded = true;
-        emit progress("Bambu upload complete - Checking printer…");
+        report(SendStage::Starting, "Bambu upload complete - Checking printer…");
         checkPrinter();
     });
     transfer.start(ftpUrl, accessCode, printUrlPrefix == "ftp:///" ? "/" : "/cache", file.filename, file.data);
@@ -203,7 +203,7 @@ void BambuSendJob::startPrint()
 {
     sequence = QString::number(QRandomGenerator::global()->bounded(1u, 0x7fffffffu));
     startSent = true;
-    emit progress("Starting Bambu print…");
+    report(SendStage::Starting, "Starting Bambu print…");
     timeout.start(startTimeout);
     QJsonObject command{{"sequence_id", sequence}, {"command", "project_file"},
         {"param", file.gcodePath}, {"url", printUrlPrefix + file.filename}, {"file", file.filename},

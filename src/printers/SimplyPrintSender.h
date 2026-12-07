@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/SimplyPrintMonitor.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
@@ -13,6 +14,11 @@ class QNetworkReply;
 class SimplyPrintSender : public PrinterSender {
 public:
     QString protocol() const override { return "simplyprint"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<SimplyPrintMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 443; }

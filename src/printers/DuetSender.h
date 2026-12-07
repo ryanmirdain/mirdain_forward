@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/DuetMonitor.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
@@ -15,6 +16,11 @@ class QNetworkReply;
 class DuetSender : public PrinterSender {
 public:
     QString protocol() const override { return "duet"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<DuetMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 80; }

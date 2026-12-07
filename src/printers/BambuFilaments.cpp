@@ -1,4 +1,5 @@
 #include "printers/BambuFilaments.h"
+#include "printers/BambuDiscovery.h"
 #include "printers/BambuMqtt.h"
 #include "printers/PrinterSendJob.h"
 
@@ -11,6 +12,8 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -18,6 +21,45 @@
 static QString idString(const QJsonValue &value)
 {
     return value.toVariant().toString();
+}
+
+// Largest CIE76 delta E between a binding's color and a same-type spool used in its place
+// (mirdain_printer_client filament_mapping.MAX_COLOR_DISTANCE).
+static constexpr double maxColorDistance = 15;
+
+// CIELAB (D65) of a #RRGGBB color.
+static std::array<double, 3> lab(const QString &color)
+{
+    const auto linear = [](double channel) {
+        channel /= 255;
+        return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+    };
+    const double r = linear(color.mid(1, 2).toInt(nullptr, 16));
+    const double g = linear(color.mid(3, 2).toInt(nullptr, 16));
+    const double b = linear(color.mid(5, 2).toInt(nullptr, 16));
+    const auto f = [](double value) {
+        return value > 216.0 / 24389 ? std::cbrt(value) : (24389.0 / 27 * value + 16) / 116;
+    };
+    const double x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+    const double y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    const double z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+    return {116 * y - 16, 500 * (x - y), 200 * (y - z)};
+}
+
+static double colorDistance(const QString &first, const QString &second)
+{
+    const auto a = lab(first), b = lab(second);
+    return std::sqrt(std::pow(a[0] - b[0], 2) + std::pow(a[1] - b[1], 2) + std::pow(a[2] - b[2], 2));
+}
+
+// Same filament type ignoring case, counting a finish as its base type: PLA matches
+// "PLA Matte" but not PLA-CF (mirdain_printer_client filament_mapping.same_type).
+static bool sameType(QString first, QString second)
+{
+    if (first.isEmpty() || second.isEmpty()) return false;
+    first = first.toCaseFolded();
+    second = second.toCaseFolded();
+    return first == second || first.startsWith(second + ' ') || second.startsWith(first + ' ');
 }
 
 // Status deltas may contain only one AMS/tray or a subset of its fields
@@ -72,6 +114,7 @@ BambuFilaments::BambuFilaments(const QJsonObject &connection, const QString &pri
 void BambuFilaments::start()
 {
     connect(&mqtt, &QMqttClient::connected, this, [this] {
+        connected = true;
         auto *subscription = mqtt.subscribe(QMqttTopicFilter("device/" + serial + "/report"));
         if (!subscription) {
             finish("Bambu report subscription failed.");
@@ -86,16 +129,37 @@ void BambuFilaments::start()
         });
     });
     connect(&mqtt, &QMqttClient::errorChanged, this, [this](QMqttClient::ClientError error) {
-        if (error != QMqttClient::NoError)
+        if (connected && error != QMqttClient::NoError)
             finish(bambuMqttError(mqtt, error));
     });
-    connect(&mqtt, &QMqttClient::disconnected, this, [this] { finish("Bambu disconnected before reporting filaments."); });
+    connect(&mqtt, &QMqttClient::disconnected, this, [this] {
+        if (connected) {
+            finish("Bambu disconnected before reporting filaments.");
+            return;
+        }
+        // A failed connection attempt. Qt reports the error after the state change.
+        QTimer::singleShot(0, this, [this] {
+            if (done) return;
+            if (mqtt.error() == QMqttClient::TransportInvalid && connectAttempts < BambuWakeAttempts) {
+                wakeBambu(mqtt.hostname());
+                QTimer::singleShot(BambuWakeDelay, this, [this] { if (!done) connectMqtt(); });
+                return;
+            }
+            finish(bambuMqttError(mqtt, mqtt.error()));
+        });
+    });
     connect(&mqtt, &QMqttClient::messageReceived, this, [this](const QByteArray &bytes, const QMqttTopicName &) {
         receive(QJsonDocument::fromJson(bytes).object().value("print").toObject());
     });
     // Bambu LAN services use the printer's self-signed certificate.
-    auto tls = QSslConfiguration::defaultConfiguration();
+    tls = QSslConfiguration::defaultConfiguration();
     tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+    connectMqtt();
+}
+
+void BambuFilaments::connectMqtt()
+{
+    ++connectAttempts;
     timeout.start(15000);
     mqtt.connectToHostEncrypted(tls);
 }
@@ -118,8 +182,10 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
     const auto filament = [](const QJsonObject &tray, const QJsonValue &extruder) {
         const auto color = tray.value("tray_color").toString();
         const auto material = tray.value("tray_info_idx").toString();
+        const auto type = tray.value("tray_type").toString();
         return QJsonObject{{"slot_id", idString(tray.value("id"))},
             {"material_id", material.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(material)},
+            {"type", type.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(type)},
             {"color", (color.size() == 6 || color.size() == 8) && color != "00000000"
                 ? QJsonValue("#" + color.left(6).toUpper()) : QJsonValue(QJsonValue::Null)},
             {"extruder", extruder}};
@@ -261,12 +327,31 @@ BambuAmsMapping BambuFilaments::resolve(const QByteArray &bindingsJson, const QJ
         const auto material = binding.value("material_id").toString();
         const auto color = colorOverrides.value(QString::number(index)).toString(binding.value("color").toString()).toUpper();
         const int extruder = binding.value("extruder").toInt();
-        const auto match = std::find_if(spools.begin(), spools.end(), [&](const auto &slot) {
+        const auto onExtruder = [&](const QJsonObject &filament) {
+            return isInt(filament.value("extruder")) && filament.value("extruder").toInt() == extruder;
+        };
+        auto match = std::find_if(spools.begin(), spools.end(), [&](const auto &slot) {
             const auto &filament = slot.second;
             return filament.value("material_id").toString() == material
-                && filament.value("color").toString().toUpper() == color
-                && isInt(filament.value("extruder")) && filament.value("extruder").toInt() == extruder;
+                && filament.value("color").toString().toUpper() == color && onExtruder(filament);
         });
+        // Else the closest-colored spool of the binding's type, if close enough. Bindings without a
+        // type (slices from before they recorded one) or a color need the exact material.
+        const auto type = binding.value("type").toString();
+        if (match == spools.end() && !type.isEmpty() && !color.isEmpty()) {
+            double best = maxColorDistance;
+            for (auto it = spools.begin(); it != spools.end(); ++it) {
+                const auto &filament = it->second;
+                const auto spoolColor = filament.value("color").toString();
+                if (!onExtruder(filament) || spoolColor.isEmpty() || !sameType(filament.value("type").toString(), type))
+                    continue;
+                const double distance = colorDistance(spoolColor, color);
+                if (distance <= best && (match == spools.end() || distance < best)) {
+                    best = distance;
+                    match = it;
+                }
+            }
+        }
         if (match == spools.end()) {
             // No loaded spool matches: trust the plate's own layout, filament N on tray N.
             mapping[index] = index;

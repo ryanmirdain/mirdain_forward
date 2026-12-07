@@ -8,11 +8,22 @@
 #include <QNetworkReply>
 #include <QUrlQuery>
 
+#include <map>
 #include <utility>
+
+// Forward rebuilds its senders when the organization's printers reload, and a monitor comes from
+// a sender of its own, so approvals live for the process, by printer address, not per sender.
+std::shared_ptr<UltimakerSender::Credentials> UltimakerSender::approvedFor(const QJsonObject &connection) const
+{
+    static std::map<QString, std::shared_ptr<Credentials>> approved;
+    auto &credentials = approved[connectionKey(connection)];
+    if (!credentials) credentials = std::make_shared<Credentials>();
+    return credentials;
+}
 
 std::unique_ptr<PrinterSendJob> UltimakerSender::createJob(const QJsonObject &connection) const
 {
-    return std::make_unique<UltimakerSendJob>(connection, approved);
+    return std::make_unique<UltimakerSendJob>(connection, approvedFor(connection));
 }
 
 UltimakerSendJob::UltimakerSendJob(const QJsonObject &connection, std::shared_ptr<UltimakerSender::Credentials> approved)
@@ -61,7 +72,7 @@ void UltimakerSendJob::get(const QString &path, std::function<void(int, const QJ
 void UltimakerSendJob::send(PrinterFile input)
 {
     file = std::move(input);
-    emit progress("Connecting to UltiMaker…");
+    report(SendStage::Connecting, "Connecting to UltiMaker…");
     if (credentials->id.isEmpty()) requestCredentials();
     else verifyCredentials();
 }
@@ -94,7 +105,7 @@ void UltimakerSendJob::requestCredentials()
             emit failed("UltiMaker did not return authorization credentials.");
             return;
         }
-        emit progress("Allow Mirdain Forward on the UltiMaker's touchscreen…");
+        report(SendStage::Connecting, "Allow Mirdain Forward on the UltiMaker's touchscreen…");
         approvalPolls = 0;
         awaitApproval();
     });
@@ -120,7 +131,7 @@ void UltimakerSendJob::awaitApproval()
 
 void UltimakerSendJob::checkIdle()
 {
-    emit progress("Checking UltiMaker printer…");
+    report(SendStage::Connecting, "Checking UltiMaker printer…");
     auto *reply = network.get(request("/api/v1/printer/status"));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();

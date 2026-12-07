@@ -40,7 +40,7 @@ CrealitySendJob::CrealitySendJob(const QJsonObject &connection, bool autoLevelBe
             socket.sendTextMessage(R"({"method":"get","params":{"reqPrinterPara":1}})");
             return;
         }
-        emit progress("Starting print…");
+        report(SendStage::Starting, "Starting print…");
         startSent = true;
         const QJsonObject start{{"method", "set"}, {"params", QJsonObject{{"opGcodeFile", "printprt:" + gcodeRoot + file.filename}}}};
         socket.sendTextMessage(QString::fromUtf8(QJsonDocument(start).toJson(QJsonDocument::Compact)));
@@ -77,7 +77,7 @@ void CrealitySendJob::send(PrinterFile input)
 
 void CrealitySendJob::readModel()
 {
-    emit progress("Connecting to Creality printer…");
+    report(SendStage::Connecting, "Connecting to Creality printer…");
     auto url = origin;
     url.setPath("/info");
     QNetworkRequest request(url);

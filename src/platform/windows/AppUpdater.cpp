@@ -1,9 +1,9 @@
 #include "platform/AppUpdater.h"
+#include "app/MirdainDialog.h"
 #include "platform/UpdaterBackend.h"
 #include "UpdaterConfig.h"
 
 #include <QApplication>
-#include <QMessageBox>
 #include <QDir>
 #include <QSettings>
 #include <winsparkle.h>
@@ -18,8 +18,8 @@ int __cdecl canShutdown()
     if (owner->beginInstallation()) return 1;
     owner->cancelInstallation();
     QMetaObject::invokeMethod(qApp, [] {
-        QMessageBox::information(nullptr, "Mirdain Forward",
-            "A plate is still being sent. Finish the transfer, then install the update again.");
+        MirdainDialog::show({"A plate is still being sent",
+            "Finish the transfer, then install the update again.", MirdainDialog::Kind::Warning});
     }, Qt::QueuedConnection);
     return 0;
 }

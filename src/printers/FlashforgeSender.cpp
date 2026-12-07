@@ -57,7 +57,7 @@ QJsonObject FlashforgeSendJob::result(QNetworkReply *reply, const QString &actio
 void FlashforgeSendJob::send(PrinterFile input)
 {
     file = std::move(input);
-    emit progress("Checking Flashforge printer…");
+    report(SendStage::Connecting, "Checking Flashforge printer…");
     auto detail = request("/detail");
     detail.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     auto *reply = network.post(detail, QJsonDocument(QJsonObject{

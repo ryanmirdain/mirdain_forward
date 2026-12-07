@@ -54,6 +54,9 @@ public:
     void post(const Notification &notification);
     // Takes a notification away without calling its dismissed handler.
     void remove(const QString &id);
+    // While Forward's window is visible the card stays hidden. Its notifications are kept (their
+    // timeouts still run) and show once the window is closed, hidden or minimized.
+    void setWindowVisible(bool visible);
 
 private:
     QSystemTrayIcon &tray;
@@ -61,6 +64,7 @@ private:
     // In the order first posted, which is the card's order.
     std::vector<Notification> shown;
     std::map<QString, QTimer *> timers;
+    bool windowVisible = false;
 
     static bool showsAsSystemNotification(Reason reason);
     void dismiss(const QString &id);

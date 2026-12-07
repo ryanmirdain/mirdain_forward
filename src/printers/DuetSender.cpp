@@ -52,7 +52,7 @@ void DuetSendJob::send(PrinterFile input)
 {
     file = std::move(input);
     file.filename = file.filename.chopped(6).left(48) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8) + ".gcode";
-    emit progress("Connecting to Duet…");
+    report(SendStage::Connecting, "Connecting to Duet…");
     connectBoard();
 }
 
@@ -107,7 +107,7 @@ void DuetSendJob::readStatus(std::function<void(const QString &)> next)
 
 void DuetSendJob::checkIdle()
 {
-    emit progress("Checking Duet printer…");
+    report(SendStage::Connecting, "Checking Duet printer…");
     readStatus([this](const QString &status) {
         if (status != "idle") {
             emit failed("Duet printer is busy or not ready (" + status + "). The current job was left running.");
@@ -144,7 +144,7 @@ void DuetSendJob::upload()
 
 void DuetSendJob::startPrint()
 {
-    emit progress("Starting print…");
+    report(SendStage::Starting, "Starting print…");
     const auto command = QString("M32 \"0:/gcodes/%1\"").arg(file.filename);
     QNetworkReply *reply;
     if (sbc) {

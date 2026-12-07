@@ -1,5 +1,6 @@
 #pragma once
 
+#include "printers/MoonrakerMonitor.h"
 #include "printers/PrinterSendJob.h"
 
 #include <QNetworkAccessManager>
@@ -13,6 +14,11 @@ class QNetworkReply;
 class MoonrakerSender : public PrinterSender {
 public:
     QString protocol() const override { return "moonraker"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &printerModel) const override
+    {
+        return std::make_unique<MoonrakerMonitor>(connection, printerModel);
+    }
 
 protected:
     int defaultPort() const override { return 7125; }

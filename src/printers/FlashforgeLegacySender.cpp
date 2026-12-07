@@ -65,7 +65,7 @@ void FlashforgeLegacySendJob::send(PrinterFile input)
     file = std::move(input);
     // The firmware stores files under 0:/user/ and accepts only plain ASCII names.
     file.filename = file.filename.chopped(6).left(32) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(6) + ".gcode";
-    emit progress("Connecting to Flashforge…");
+    report(SendStage::Connecting, "Connecting to Flashforge…");
     connect(&socket, &QTcpSocket::connected, this, [this] {
         command("M601 S1", [this](const QStringList &) {            // take control of the printer
             command("M650", [this](const QStringList &) {           // legacy (non-Klipper) firmware session
@@ -75,7 +75,8 @@ void FlashforgeLegacySendJob::send(PrinterFile input)
                         finish("The Flashforge printer is busy or not ready. The current job was left running.");
                         return;
                     }
-                    emit progress(QString("Uploading Flashforge G-code… 0% · 0.0/%1 MiB").arg(file.data.size() / 1048576.0, 0, 'f', 1));
+                    reportUpload(QString("Uploading Flashforge G-code… 0% · 0.0/%1 MiB").arg(file.data.size() / 1048576.0, 0, 'f', 1),
+                        0, file.data.size());
                     command(QString("M28 %1 0:/user/%2").arg(file.data.size()).arg(file.filename), [this](const QStringList &) {
                         sendData();
                     });
@@ -92,15 +93,15 @@ void FlashforgeLegacySendJob::sendData()
     socket.write(file.data.mid(dataSent, chunkSize));
     dataSent = qMin(dataSent + chunkSize, file.data.size());
     if (dataSent % (chunkSize * 256) == 0)
-        emit progress(QString("Uploading Flashforge G-code… %1% · %2/%3 MiB").arg(int(dataSent * 100 / file.data.size()))
-            .arg(dataSent / 1048576.0, 0, 'f', 1).arg(file.data.size() / 1048576.0, 0, 'f', 1));
+        reportUpload(QString("Uploading Flashforge G-code… %1% · %2/%3 MiB").arg(int(dataSent * 100 / file.data.size()))
+            .arg(dataSent / 1048576.0, 0, 'f', 1).arg(file.data.size() / 1048576.0, 0, 'f', 1), dataSent, file.data.size());
     if (dataSent < file.data.size()) return;
-    emit progress("Flashforge upload complete - Saving file…");
+    reportUpload("Flashforge upload complete - Saving file…", dataSent, file.data.size());
     // The firmware needs time to flush the file before it accepts ~M29.
     timeout.stop();
     QTimer::singleShot(3000, this, [this] {
         command("M29", [this](const QStringList &) {
-            emit progress("Starting print…");
+            report(SendStage::Starting, "Starting print…");
             command("M23 0:/user/" + file.filename, [this](const QStringList &) { finish(); });
         });
     });

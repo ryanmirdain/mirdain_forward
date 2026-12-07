@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/ElegooMonitor.h"
 
 #include <QNetworkAccessManager>
 #include <QTimer>
@@ -12,6 +13,11 @@ class ElegooSender : public PrinterSender {
 public:
     QString protocol() const override { return "elegoo_sdcp"; }
     bool supportsAutoLevelBed() const override { return true; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<ElegooMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 3030; }

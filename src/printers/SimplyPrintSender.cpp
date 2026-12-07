@@ -60,7 +60,7 @@ void SimplyPrintSendJob::call(QNetworkReply *reply, const QString &action, std::
 void SimplyPrintSendJob::send(PrinterFile input)
 {
     file = std::move(input);
-    emit progress("Checking printer in SimplyPrint…");
+    report(SendStage::Connecting, "Checking printer in SimplyPrint…");
     call(network.get(request(api, "printers/Get", "pid=" + printerId)), "printer status", [this](const QJsonObject &body) {
         const auto printer = body.value("data").toObject().value("printer").toObject();
         const auto state = printer.value("state").toString();
@@ -100,7 +100,7 @@ void SimplyPrintSendJob::upload()
 
 void SimplyPrintSendJob::createJob(const QString &fileId)
 {
-    emit progress("Starting print through SimplyPrint…");
+    report(SendStage::Starting, "Starting print through SimplyPrint…");
     auto start = request(api, "printers/actions/CreateJob", "pid=" + printerId);
     start.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     auto *reply = network.post(start, QJsonDocument(QJsonObject{{"file_id", fileId}}).toJson(QJsonDocument::Compact));

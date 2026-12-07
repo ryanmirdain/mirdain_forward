@@ -52,7 +52,7 @@ void DremelSendJob::send(PrinterFile input)
     file = std::move(input);
     // The printer's file list shows short names; keep a readable stem with a unique suffix.
     file.filename = file.filename.chopped(6).left(24) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(6) + ".gcode";
-    emit progress("Checking Dremel printer…");
+    report(SendStage::Connecting, "Checking Dremel printer…");
     command("GETPRINTERSTATUS", "status request", [this](const QJsonObject &status) {
         const auto state = status.value("status").toString();
         if (state != "ready") {
@@ -95,7 +95,7 @@ void DremelSendJob::upload()
 
 void DremelSendJob::startPrint()
 {
-    emit progress("Starting print…");
+    report(SendStage::Starting, "Starting print…");
     command("PRINT=" + file.filename.toUtf8(), "start command", [this](const QJsonObject &result) {
         if (result.contains("error_code") && result.value("error_code").toInt() != 200) {
             emit failed("Uploaded, but the Dremel rejected the start: " + result.value("message").toString());

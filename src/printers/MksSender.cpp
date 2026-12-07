@@ -66,7 +66,7 @@ void MksSendJob::send(PrinterFile input)
 {
     file = std::move(input);
     file.filename = file.filename.chopped(6).left(24) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(6) + ".gcode";
-    emit progress("Checking printer through MKS Wi-Fi…");
+    report(SendStage::Connecting, "Checking printer through MKS Wi-Fi…");
     runCommands({"M27"}, [this](const QStringList &reply) {
         // Marlin-style firmware answers "SD printing byte N/M" while printing and "Not SD printing" otherwise.
         for (const auto &line : reply) {
@@ -101,7 +101,7 @@ void MksSendJob::upload()
             emit failed(QString("MKS rejected the upload (err %1).").arg(result.value("err").toInt()));
             return;
         }
-        emit progress("Starting print…");
+        report(SendStage::Starting, "Starting print…");
         // The firmware does not answer commands immediately after an upload.
         QTimer::singleShot(1500, this, [this] {
             runCommands({"M23 " + file.filename, "M24"}, [this](const QStringList &) {

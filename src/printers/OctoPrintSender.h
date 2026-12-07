@@ -1,5 +1,6 @@
 #pragma once
 
+#include "printers/OctoPrintMonitor.h"
 #include "printers/PrinterSendJob.h"
 
 #include <QNetworkAccessManager>
@@ -13,6 +14,11 @@ class QNetworkReply;
 class OctoPrintSender : public PrinterSender {
 public:
     QString protocol() const override { return "octoprint"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &printerModel) const override
+    {
+        return std::make_unique<OctoPrintMonitor>(connection, printerModel);
+    }
 
 protected:
     int defaultPort() const override { return 80; }

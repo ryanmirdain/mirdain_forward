@@ -2,6 +2,7 @@
 #include "app/AppConfig.h"
 #include "app/AppPreferences.h"
 #include "app/LocalAddress.h"
+#include "app/MirdainDialog.h"
 #include "app/SetupServer.h"
 #include "platform/DragWatcher.h"
 #include "app/Notifications.h"
@@ -11,19 +12,22 @@
 #include "platform/ShellMenu.h"
 #include "platform/SlicerWindow.h"
 #include "printers/BambuDiscovery.h"
-#include "printers/BambuFilaments.h"
 #include "printers/PrinterSender.h"
 #include "printers/PrinterSettings.h"
 #include "archive/ZipArchive.h"
+#include "gwaith/GwaithConversation.h"
 #include "gwaith/GwaithRuns.h"
+#include "mcp/McpServer.h"
 
 #include <QApplication>
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFileOpenEvent>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QFutureWatcher>
 #include <QHttpServer>
 #include <QHttpServerRequest>
 #include <QHttpServerResponder>
@@ -33,9 +37,9 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QMenu>
-#include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
@@ -43,11 +47,15 @@
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QtConcurrentRun>
+
+#include <map>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -57,6 +65,9 @@ using Reply = std::function<void(Status, const QJsonObject &)>;
 static const QUrl SlicerUrl(FORWARD_SLICER_URL);
 // Plate notifications close themselves this long after the transfer ends.
 constexpr int PlateNotificationTimeout = 8000;
+// A printer monitor whose status has not been fetched for this long is stopped, so a closed
+// slicer tab does not hold the printer's connections open.
+constexpr qint64 MonitorIdleTimeout = 60000;
 
 // The slicer locked to Forward's organization: with organization set, and force_org not false,
 // it hides its organization picker. Unlocked until an organization is chosen.
@@ -119,6 +130,59 @@ static QJsonObject parseObject(const QByteArray &bytes)
     return document.object();
 }
 
+// Where one plate's native output (.gcode.3mf) is in a .mirdain, and the bed type it was sliced for
+// when the manifest records it.
+struct PlateSource { QString member; QString bedType; };
+
+// Version 6 and earlier: every slice in the manifest is a sliced result, with its plates' paths
+// (plate_paths, or path alone for one plate), format and bed type on the slice itself.
+static PlateSource legacyPlate(const QJsonArray &slices, const QString &sliceId, int plate)
+{
+    QJsonObject slice = slices.first().toObject();
+    if (!sliceId.isEmpty()) {
+        slice = {};
+        for (const auto &entry : slices)
+            if (entry.toObject().value("id").toString() == sliceId) slice = entry.toObject();
+    }
+    const auto member = slice.contains("plate_paths")
+        ? slice.value("plate_paths").toObject().value(QString::number(plate)).toString()
+        : plate == 0 ? slice.value("path").toString() : QString();
+    if (slice.value("format").toString() != "gcode.3mf" || !member.endsWith(".gcode.3mf"))
+        throw std::runtime_error(QString("The selected slice has no .gcode.3mf output for plate %1.").arg(plate + 1).toStdString());
+    return {member, slice.value("bed_type").toString()};
+}
+
+// Version 7: every slice is the editable part, sliced or not; a sliced slice's output is under
+// complete_slice, with each plate's path keyed by its number. Without a slice ID the first sliced
+// slice is used. The bed type is not in the manifest; the plate's own settings give it.
+static PlateSource v7Plate(const QJsonArray &slices, const QString &sliceId, int plate)
+{
+    QJsonObject slice;
+    for (const auto &entry : slices) {
+        const auto candidate = entry.toObject();
+        if (sliceId.isEmpty() ? candidate.value("complete_slice").isObject() : candidate.value("id").toString() == sliceId) {
+            slice = candidate;
+            break;
+        }
+    }
+    if (slice.isEmpty())
+        throw std::runtime_error(sliceId.isEmpty() ? "No slice in the archive has been sliced." : "The archive has no slice with that ID.");
+    const auto complete = slice.value("complete_slice").toObject();
+    if (complete.isEmpty())
+        throw std::runtime_error(("Slice \"" + slice.value("name").toString() + "\" has not been sliced.").toStdString());
+    const auto member = complete.value("plates").toObject().value(QString::number(plate)).toObject().value("path").toString();
+    if (complete.value("format").toString() != "gcode.3mf" || !member.endsWith(".gcode.3mf"))
+        throw std::runtime_error(QString("The selected slice has no .gcode.3mf output for plate %1.").arg(plate + 1).toStdString());
+    return {member, {}};
+}
+
+// The bed type a native plate package was sliced for, from Orca's project settings in it.
+static QString packageBedType(ZipArchive &package)
+{
+    if (!package.members().contains("Metadata/project_settings.config")) return {};
+    return QJsonDocument::fromJson(package.read("Metadata/project_settings.config")).object().value("curr_bed_type").toString();
+}
+
 static QString plateGcodePath(ZipArchive &archive, bool native)
 {
     const auto members = archive.members().filter(QRegularExpression(
@@ -149,7 +213,20 @@ struct Job {
     // notification.
     std::function<void(const QString &)> progress;
     QJsonObject result;
+    // The page's ID for this transfer, which it polls /send/status with.
+    QString transferId;
 };
+
+static QString stageName(SendStage stage)
+{
+    switch (stage) {
+    case SendStage::Preparing: return "preparing";
+    case SendStage::Connecting: return "connecting";
+    case SendStage::Uploading: return "uploading";
+    case SendStage::Starting: return "starting";
+    }
+    return {};
+}
 
 class Forwarder : public QObject {
 public:
@@ -159,11 +236,42 @@ public:
         status->setEnabled(false);
         // Gwaith's background slicing, shown as notifications. Clicking a run, which is possible
         // only while it has a session, opens that session and its chat.
-        gwaith = std::make_unique<GwaithRuns>(account, network, notifications, menu, status, [this](const GwaithAutoSlice &run) {
+        gwaith = std::make_unique<GwaithRuns>(account, network, notifications, [this](const GwaithAutoSlice &run) {
             slicer->openSession(run.sessionId(), run.conversationId(), run.organization());
         }, [this](GwaithAutoSlice &run, std::function<void(const QString &)> progress, std::function<void(const QString &)> done) {
             sendGwaithPlate(run, std::move(progress), std::move(done));
         });
+        // Claude (or any MCP client) on this machine: parts, slicing sessions, Gwaith and printing
+        // through Forward, behind a pairing token (see src/mcp/).
+        mcp = std::make_unique<McpServer>(McpHost{account, config, network, SlicerUrl.toString(),
+            [this] {
+                QList<McpHost::Printer> printers;
+                for (const auto &printer : printerSettings.entries())
+                    if (!printer.id.isEmpty()) printers.append({printer.id, printer.name});
+                return printers;
+            },
+            [this](const QJsonObject &request, std::function<void(int, const QJsonObject &)> done) {
+                startSend(request, [done](Status status, const QJsonObject &result) { done(int(status), result); });
+            },
+            [this](const QJsonObject &connection, bool camera, int waitSeconds,
+                std::function<void(const QJsonObject &, const QString &)> done) {
+                watchPrinter(connection, camera, waitSeconds, std::move(done));
+            },
+            [this](const QString &session, const QString &conversation, qint64 organization) {
+                if (slicer) slicer->openSession(session, conversation, organization);
+            }}, this);
+        mcp->registerRoutes(server);
+        // Every Gwaith conversation Forward is running, auto-slices and MCP clients' alike, with
+        // what Gwaith is doing in each. Its title counts the ones working whenever the menu opens;
+        // its entries are rebuilt each time it opens.
+        activity = new QMenu("Gwaith Activity", &menu);
+        menu.insertMenu(status, activity);
+        connect(activity, &QMenu::aboutToShow, this, [this] { fillActivity(); });
+        connect(&menu, &QMenu::aboutToShow, this, [this] { updateActivityTitle(); });
+        auto *mcpMenu = menu.addMenu("MCP");
+        mcpMenu->addAction("Connect Claude…", this, [this] { mcp->connectClaude(); });
+        mcpMenu->addAction("Connect Codex…", this, [this] { mcp->connectCodex(); });
+        mcpMenu->addAction("Connect Other Client…", this, [this] { mcp->connectOther(); });
         menu.addSeparator();
         menu.addAction("Quit", qApp, &QApplication::quit);
         QIcon icon(":/assets/mirdain-mark.png");
@@ -194,6 +302,13 @@ public:
             });
 
         // Saves one plate file (.gcode or .gcode.3mf) to a connected USB drive or SD card.
+        // A send's progress while it runs, and its result afterwards, for the transfer_id the page
+        // gave /send. The /send request itself answers only once the printer accepts the print.
+        server.route("/send/status", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { sendStatus(body, reply); });
+            });
+
         server.route("/usb", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
             this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
                 route(request, responder, [this](const QJsonObject &body, Reply reply) { startUsb(body, reply); });
@@ -204,6 +319,31 @@ public:
             this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
                 route(request, responder, [this](const QJsonObject &body, Reply reply) { startFilaments(body, reply); });
             });
+
+        // Printer monitoring: start opens the printer's status (and camera) connections, status
+        // returns everything it last reported, and stop closes them.
+        server.route("/monitor/start", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { startMonitor(body, reply); });
+            });
+        server.route("/monitor/status", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { monitorStatus(body, reply); });
+            });
+        server.route("/monitor/stop", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { stopMonitor(body, reply); });
+            });
+        server.route("/monitor/control", QHttpServerRequest::Method::Post | QHttpServerRequest::Method::Options,
+            this, [this](const QHttpServerRequest &request, QHttpServerResponder &responder) {
+                route(request, responder, [this](const QJsonObject &body, Reply reply) { controlMonitor(body, reply); });
+            });
+        connect(&monitorSweep, &QTimer::timeout, this, [this] {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            for (auto it = monitors.begin(); it != monitors.end();)
+                it = now - it->second.polledAt > MonitorIdleTimeout ? monitors.erase(it) : std::next(it);
+        });
+        monitorSweep.start(15000);
 
         // The slicer's Add Printer page fills in a Bambu LAN printer's serial number from its
         // address, as Forward's own page does through /api/app/bambu-serial.
@@ -229,9 +369,14 @@ public:
                     bridgeReply(int(status), result);
                 };
                 if (method == "send") startSend(body, reply);
+                else if (method == "send-status") sendStatus(body, reply);
                 else if (method == "usb") startUsb(body, reply);
                 else if (method == "filaments") startFilaments(body, reply);
                 else if (method == "bambu-serial") startBambuSerial(body, reply);
+                else if (method == "monitor-start") startMonitor(body, reply);
+                else if (method == "monitor-status") monitorStatus(body, reply);
+                else if (method == "monitor-stop") stopMonitor(body, reply);
+                else if (method == "monitor-control") controlMonitor(body, reply);
                 // The slicer in this window shares Forward's account: it asks for Forward's session
                 // instead of signing in itself.
                 else if (method == "session") account.session([this, reply](const QString &token, qint64 expiresAt) {
@@ -268,7 +413,7 @@ public:
             setup.switchOrganization(account.organization(), [this](const QString &error) {
                 refreshing = false;
                 updateOrganizationAction();
-                if (!error.isEmpty()) tray.showMessage("Couldn’t refresh printers", error);
+                if (!error.isEmpty()) MirdainDialog::show({"Couldn’t refresh printers", error, MirdainDialog::Kind::Warning});
             });
         });
         menu.insertAction(first, refreshPrinters);
@@ -299,6 +444,8 @@ public:
             if (active) quitWhenIdle = true;
             else qApp->quit();
         };
+        // Notifications show by the tray icon only while the window is out of sight.
+        slicer->visibilityChanged = [this] { notifications.setWindowVisible(slicer->visible()); };
         account.changed = [this] {
             slicer->accountChanged();
             // Signing out forgets the organization, which unlocks the slicer's.
@@ -370,6 +517,75 @@ public:
     }
 
 private:
+    // Each conversation's latest run, newest first.
+    static QList<GwaithConversation *> latestConversations()
+    {
+        QList<GwaithConversation *> latest;
+        for (auto *run : GwaithConversation::all()) {
+            const auto same = std::find_if(latest.begin(), latest.end(),
+                [run](GwaithConversation *other) { return other->conversationId() == run->conversationId(); });
+            if (same == latest.end()) latest.append(run);
+            else *same = run;
+        }
+        std::reverse(latest.begin(), latest.end());
+        return latest;
+    }
+
+    void updateActivityTitle()
+    {
+        const auto latest = latestConversations();
+        const auto working = std::count_if(latest.begin(), latest.end(),
+            [this](GwaithConversation *run) { return gwaith->standing(run).state == MirdainTheme::State::Working; });
+        activity->setTitle(working ? QString("Gwaith Activity (%1 working)").arg(working) : "Gwaith Activity");
+    }
+
+    // One entry per conversation: its icon and what it is about, with what Gwaith is doing or how it
+    // ended, then Open in Slicer (its session and chat) and Cancel (while Gwaith is still answering).
+    void fillActivity()
+    {
+        qDeleteAll(activity->findChildren<QMenu *>(Qt::FindDirectChildrenOnly));
+        activity->clear();
+        const auto latest = latestConversations();
+        if (latest.isEmpty()) activity->addAction("Nothing yet: drop models on the icon, or ask from Claude")->setEnabled(false);
+        const QFontMetrics metrics(activity->font());
+        for (auto *conversation : latest) {
+            QPointer<GwaithConversation> run(conversation);
+            const auto [status, state] = gwaith->standing(run);
+            auto *entry = activity->addMenu(MirdainTheme::stateIcon(state),
+                metrics.elidedText(run->title(), Qt::ElideMiddle, 180) + "  —  " + metrics.elidedText(status, Qt::ElideRight, 260));
+            // The whole status, which the entry may cut short, such as an error.
+            if (metrics.horizontalAdvance(status) > 260)
+                for (const auto &line : wrapped(status, metrics, 360)) entry->addAction(line)->setEnabled(false);
+            if (!entry->isEmpty()) entry->addSeparator();
+            auto *view = entry->addAction("Open in Slicer", this, [this, run] {
+                if (run) slicer->openSession(run->sessionId(), run->conversationId(), run->organization());
+            });
+            view->setEnabled(!run->sessionId().isEmpty());
+            auto *cancel = entry->addAction(run->cancelling() ? "Cancelling…" : "Cancel", this, [run] { if (run) run->cancel(); });
+            cancel->setEnabled(!run->finished() && !run->cancelling());
+        }
+        if (!gwaith->empty()) {
+            activity->addSeparator();
+            activity->addAction("Show Notifications", this, [this] { gwaith->showAll(); });
+        }
+    }
+
+    // text in lines of at most width, broken between words.
+    static QStringList wrapped(const QString &text, const QFontMetrics &metrics, int width)
+    {
+        QStringList lines;
+        QString line;
+        for (const auto &word : text.split(' ', Qt::SkipEmptyParts)) {
+            const auto longer = line.isEmpty() ? word : line + ' ' + word;
+            if (!line.isEmpty() && metrics.horizontalAdvance(longer) > width) {
+                lines.append(line);
+                line = word;
+            } else line = longer;
+        }
+        if (!line.isEmpty()) lines.append(line);
+        return lines;
+    }
+
     QHttpServer server;
     QNetworkAccessManager network;
     QMenu menu;
@@ -382,15 +598,25 @@ private:
     Account account{config, network};
     SetupServer setup{server, config, preferences, account, printerSettings, SlicerUrl};
     QAction *status;
+    QMenu *activity;
     QAction *organizationAction;
     QAction *refreshPrinters;
     bool refreshing = false;
     std::shared_ptr<Job> active;
+    struct Monitor {
+        std::unique_ptr<PrinterMonitor> monitor;
+        qint64 polledAt = 0;
+    };
+    std::map<QString, Monitor> monitors;
+    // The /send/status of the latest send that gave a transfer_id.
+    QJsonObject lastTransfer;
+    QTimer monitorSweep;
     // The window closed mid-transfer with Quit when the window closes on: quit once it ends.
     bool quitWhenIdle = false;
     std::unique_ptr<SlicerWindow> slicer;
     std::unique_ptr<DragWatcher> dragWatcher;
     std::unique_ptr<GwaithRuns> gwaith;
+    std::unique_ptr<McpServer> mcp;
 
     // Starts a background Gwaith run, which works in the organization Forward is signed in to.
     void startGwaith(const QStringList &files, const GwaithAutoSlice::Printer &printer, const QString &notes)
@@ -480,7 +706,10 @@ private:
             job->sender = sender;
             job->noticeTitle = "Sending to " + sender->name();
             job->progress = std::move(progress);
-            connect(sender, &PrinterSender::progress, this, [this](const QString &message) { transferStatus(message); });
+            job->transferId = body.value("transfer_id").toString();
+            connect(sender, &PrinterSender::progress, this, [this](const SendProgress &progress) {
+                transferStatus(progress.message, progress.stage, progress.sent, progress.total);
+            });
             connect(sender, &PrinterSender::completed, this, [this, job] {
                 job->doneMessage = "Print requested " + job->filename;
                 job->result = {{"ok", true}, {"print_requested", true}, {"filename", job->filename}, {"plate", job->plate}};
@@ -541,32 +770,177 @@ private:
     void startFilaments(const QJsonObject &body, const Reply &reply)
     {
         const auto connection = body.value("connection").toObject();
-        if (connection.value("protocol").toString() != "bambu_lan") {
-            reply(Status::BadRequest, {{"error", "Loaded filaments can only be read from Bambu LAN printers."},
-                {"code", "unsupported"}});
-            return;
-        }
-        BambuFilaments *query;
+        const auto protocol = connection.value("protocol").toString();
+        std::unique_ptr<PrinterFilaments> created;
         try {
-            query = new BambuFilaments(connection, body.value("printer_model").toString());
+            created = PrinterSender::create(protocol)->createFilamentsQuery(connection,
+                body.value("printer_model").toString());
         } catch (const std::exception &error) {
             reply(Status::BadRequest, {{"error", error.what()}});
             return;
         }
-        connect(query, &BambuFilaments::completed, this, [query, reply](const QJsonArray &units) {
+        if (!created) {
+            reply(Status::NotImplemented, {{"error", "Reading loaded filaments is not implemented for "
+                + protocol + " printers."}, {"code", "not_implemented"}});
+            return;
+        }
+        auto *query = created.release();
+        connect(query, &PrinterFilaments::completed, this, [query, reply](const QJsonArray &units) {
             reply(Status::Ok, {{"ok", true}, {"filaments", units}});
             query->deleteLater();
         });
-        connect(query, &BambuFilaments::failed, this, [query, reply](const QString &error) {
+        connect(query, &PrinterFilaments::failed, this, [query, reply](const QString &error) {
             reply(Status::BadGateway, {{"error", error}});
             query->deleteLater();
         });
         query->start();
     }
 
-    // The transfer's line in the menu and, with plate notifications on, its notification.
-    void transferStatus(const QString &message)
+    // One monitor per printer, keyed by its connection address. Starting a printer that is
+    // already monitored replaces its monitor, so changed credentials take effect.
+    void startMonitor(const QJsonObject &body, const Reply &reply)
     {
+        const auto connection = body.value("connection").toObject();
+        const auto protocol = connection.value("protocol").toString();
+        QString id;
+        std::unique_ptr<PrinterMonitor> monitor;
+        try {
+            const auto sender = PrinterSender::create(protocol);
+            id = monitorId(*sender, connection);
+            monitor = sender->createMonitor(connection, body.value("printer_model").toString());
+        } catch (const std::exception &error) {
+            reply(Status::BadRequest, {{"error", error.what()}});
+            return;
+        }
+        if (!monitor) {
+            reply(Status::NotImplemented, {{"error", "Monitoring is not implemented for " + protocol + " printers."},
+                {"code", "not_implemented"}});
+            return;
+        }
+        monitor->start();
+        monitors[id] = {std::move(monitor), QDateTime::currentMSecsSinceEpoch()};
+        reply(Status::Ok, {{"ok", true}, {"monitor_id", id}});
+    }
+
+    // The monitors' key: the printer's connection address. Printers that share an address
+    // (SimplyPrint's cloud API, one Repetier-Server's printers) are told apart by their printer field.
+    static QString monitorId(PrinterSender &sender, const QJsonObject &connection)
+    {
+        auto id = sender.connectionKey(connection);
+        for (const char *key : {"printer_id", "printer_slug"})
+            if (const auto value = connection.value(key).toVariant().toString(); !value.isEmpty()) id += "/" + value;
+        return id;
+    }
+
+    // McpHost::printerStatus: the printer's monitor, kept as the page's are (it stops after a
+    // minute without a read), started if there is none rather than replaced.
+    void watchPrinter(const QJsonObject &connection, bool camera, int waitSeconds,
+        std::function<void(const QJsonObject &, const QString &)> done)
+    {
+        QString id;
+        try {
+            const auto sender = PrinterSender::create(connection.value("protocol").toString());
+            id = monitorId(*sender, connection);
+            if (!monitors.count(id)) {
+                auto monitor = sender->createMonitor(connection, {});
+                if (!monitor) {
+                    done({}, "Monitoring is not implemented for " + connection.value("protocol").toString() + " printers.");
+                    return;
+                }
+                monitor->start();
+                monitors[id] = {std::move(monitor), QDateTime::currentMSecsSinceEpoch()};
+            }
+        } catch (const std::exception &error) {
+            done({}, error.what());
+            return;
+        }
+        const auto deadline = QDateTime::currentMSecsSinceEpoch() + waitSeconds * 1000;
+        auto *poll = new QTimer(this);
+        const auto check = [this, poll, id, camera, deadline, done] {
+            const auto found = monitors.find(id);
+            if (found == monitors.end()) {
+                poll->deleteLater();
+                poll->stop();
+                done({}, "Forward stopped monitoring the printer.");
+                return;
+            }
+            found->second.polledAt = QDateTime::currentMSecsSinceEpoch();
+            const auto status = found->second.monitor->status();
+            const auto frame = status.value("camera").toObject();
+            const bool ready = status.value("connected").toBool() && (!camera
+                || !status.value("capabilities").toObject().value("camera").toBool()
+                || !frame.value("image").isNull() || !frame.value("error").isNull());
+            if (ready || QDateTime::currentMSecsSinceEpoch() >= deadline) {
+                poll->stop();
+                poll->deleteLater();
+                done(status, {});
+            }
+        };
+        connect(poll, &QTimer::timeout, this, check);
+        poll->start(250);
+        check();
+    }
+
+    void monitorStatus(const QJsonObject &body, const Reply &reply)
+    {
+        const auto id = body.value("monitor_id").toString();
+        const auto found = monitors.find(id);
+        if (found == monitors.end()) {
+            reply(Status::NotFound, {{"error", "No monitor with that ID. Start one with /monitor/start."},
+                {"code", "not_monitoring"}});
+            return;
+        }
+        found->second.polledAt = QDateTime::currentMSecsSinceEpoch();
+        auto result = found->second.monitor->status();
+        result.insert("ok", true);
+        result.insert("monitor_id", id);
+        reply(Status::Ok, result);
+    }
+
+    void controlMonitor(const QJsonObject &body, const Reply &reply)
+    {
+        const auto found = monitors.find(body.value("monitor_id").toString());
+        if (found == monitors.end()) {
+            reply(Status::NotFound, {{"error", "No monitor with that ID. Start one with /monitor/start."},
+                {"code", "not_monitoring"}});
+            return;
+        }
+        try {
+            found->second.monitor->control(body);
+        } catch (const std::exception &error) {
+            reply(Status::Conflict, {{"error", error.what()}});
+            return;
+        }
+        reply(Status::Ok, {{"ok", true}});
+    }
+
+    void stopMonitor(const QJsonObject &body, const Reply &reply)
+    {
+        monitors.erase(body.value("monitor_id").toString());
+        reply(Status::Ok, {{"ok", true}});
+    }
+
+    void sendStatus(const QJsonObject &body, const Reply &reply)
+    {
+        const auto id = body.value("transfer_id").toString();
+        if (id.isEmpty() || id != lastTransfer.value("transfer_id").toString()) {
+            reply(Status::NotFound, {{"error", "No send with that transfer ID."}, {"code", "unknown_transfer"}});
+            return;
+        }
+        reply(Status::Ok, lastTransfer);
+    }
+
+    // The transfer's line in the menu, its /send/status and, with plate notifications on, its
+    // notification. sent and total are the printer upload's bytes, or -1.
+    void transferStatus(const QString &message, SendStage stage = SendStage::Preparing, qint64 sent = -1, qint64 total = -1)
+    {
+        if (active && !active->transferId.isEmpty()) {
+            lastTransfer = {{"transfer_id", active->transferId}, {"stage", stageName(stage)}, {"message", message}};
+            if (total > 0) {
+                lastTransfer.insert("bytes_sent", sent);
+                lastTransfer.insert("bytes_total", total);
+            }
+        }
         status->setText(message);
         if (active && active->progress) active->progress(message);
         else if (active && !active->noticeDismissed && preferences.notificationsEnabled()) {
@@ -620,6 +994,10 @@ private:
             notifications.post({"plate", !error.isEmpty() ? Reason::PlateFailed : print ? Reason::PlateSent : Reason::PlateSavedToUsb,
                 !error.isEmpty() ? (print ? "Couldn’t send the plate" : "Couldn’t save to USB") : (print ? "Print requested" : "Saved to USB"),
                 message, error.isEmpty() ? Notifications::Indicator::Done : Notifications::Indicator::Failed, 0, PlateNotificationTimeout});
+        }
+        if (!job->transferId.isEmpty()) {
+            lastTransfer = {{"transfer_id", job->transferId}, {"stage", error.isEmpty() ? "done" : "failed"}, {"message", message}};
+            if (!error.isEmpty()) lastTransfer.insert("error", error);
         }
         status->setText(QFontMetrics(menu.font()).elidedText(message, Qt::ElideMiddle, 360));
         tray.setToolTip("Mirdain Forward - " + message);
@@ -677,16 +1055,30 @@ private:
             finish(job, "The plate download had no filename.");
             return;
         }
-        const QDir root(job->drive.rootPath());
-        const QFileInfo name(job->filename);
-        auto path = root.filePath(job->filename);
-        for (int copy = 2; QFileInfo::exists(path); ++copy)
-            path = root.filePath(QString("%1-%2.%3").arg(name.baseName()).arg(copy).arg(name.completeSuffix()));
         transferStatus("Saving to " + job->drive.displayName() + "…");
-        if (!QFile::copy(job->archive.fileName(), path)) {
-            finish(job, "Could not save to " + job->drive.displayName() + ". Check that the drive is writable and has free space.");
-            return;
-        }
+        // Writing to a USB drive can take many seconds; keep it off the UI thread.
+        auto *watcher = new QFutureWatcher<QString>(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, job] {
+            watcher->deleteLater();
+            const auto path = watcher->result();
+            if (path.isEmpty()) {
+                finish(job, "Could not save to " + job->drive.displayName() + ". Check that the drive is writable and has free space.");
+                return;
+            }
+            ejectSavedDrive(job, path);
+        });
+        watcher->setFuture(QtConcurrent::run([root = QDir(job->drive.rootPath()), filename = job->filename,
+                                                 source = job->archive.fileName()] {
+            const QFileInfo name(filename);
+            auto path = root.filePath(filename);
+            for (int copy = 2; QFileInfo::exists(path); ++copy)
+                path = root.filePath(QString("%1-%2.%3").arg(name.baseName()).arg(copy).arg(name.completeSuffix()));
+            return QFile::copy(source, path) ? path : QString();
+        }));
+    }
+
+    void ejectSavedDrive(const std::shared_ptr<Job> &job, const QString &path)
+    {
         job->filename = QFileInfo(path).fileName();
         const auto driveName = job->drive.displayName();
         transferStatus("Ejecting " + driveName + "…");
@@ -709,17 +1101,9 @@ private:
             const auto slices = manifest.value("slices").toArray();
             if (manifest.value("format").toString() != "mirdain" || slices.isEmpty())
                 throw std::runtime_error("The archive has no Mirdain slices.");
-            QJsonObject slice = slices.first().toObject();
-            if (!job->sliceId.isEmpty()) {
-                slice = {};
-                for (const auto &entry : slices)
-                    if (entry.toObject().value("id").toString() == job->sliceId) slice = entry.toObject();
-            }
-            const auto member = slice.contains("plate_paths")
-                ? slice.value("plate_paths").toObject().value(QString::number(job->plate)).toString()
-                : job->plate == 0 ? slice.value("path").toString() : QString();
-            if (slice.value("format").toString() != "gcode.3mf" || !member.endsWith(".gcode.3mf"))
-                throw std::runtime_error(QString("The selected slice has no .gcode.3mf output for plate %1.").arg(job->plate + 1).toStdString());
+            const auto source = manifest.value("version").toInt() >= 7 ? v7Plate(slices, job->sliceId, job->plate)
+                : legacyPlate(slices, job->sliceId, job->plate);
+            const auto &member = source.member;
             // Each native per-plate package contains one plain .gcode file.
             auto package = archive.read(member);
             QBuffer plate(&package);
@@ -733,8 +1117,9 @@ private:
             if (!native) job->filename.chop(4); // .gcode.3mf -> .gcode
             job->filename.replace(QRegularExpression("[^A-Za-z0-9._-]"), "_");
             const auto md5 = QCryptographicHash::hash(gcode, QCryptographicHash::Md5).toHex();
+            const auto bedType = source.bedType.isEmpty() ? packageBedType(nativePlate) : source.bedType;
             job->sender->send({native ? nativePlate.withoutDirectory("Objects") : std::move(gcode), job->filename,
-                slice.value("bed_type").toString(), native ? gcodePath : QString{}, md5}, job->connection);
+                bedType, native ? gcodePath : QString{}, md5}, job->connection);
         } catch (const std::exception &error) {
             finish(job, QString::fromUtf8(error.what()));
         }
@@ -776,7 +1161,8 @@ int main(int argc, char **argv)
         }
         Forwarder forwarder;
         if (!forwarder.listen()) {
-            QMessageBox::critical(nullptr, "Mirdain Forward", "Cannot listen on 127.0.0.1:18744. Is Mirdain Forward already running?");
+            MirdainDialog::exec({"Mirdain Forward can’t start", "Another program is using 127.0.0.1:18744, the address "
+                "Forward listens on. Is Mirdain Forward already running?", MirdainDialog::Kind::Warning});
             return 1;
         }
         QTimer::singleShot(0, &forwarder, &Forwarder::start);
@@ -790,7 +1176,7 @@ int main(int argc, char **argv)
         });
         return app.exec();
     } catch (const std::exception &error) {
-        QMessageBox::critical(nullptr, "Mirdain Forward", QString::fromUtf8(error.what()));
+        MirdainDialog::exec({"Mirdain Forward stopped", QString::fromUtf8(error.what()), MirdainDialog::Kind::Warning});
         return 1;
     }
 }

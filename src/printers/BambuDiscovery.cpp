@@ -1,5 +1,6 @@
 #include "printers/BambuDiscovery.h"
 
+#include <QCoreApplication>
 #include <QHostInfo>
 #include <QNetworkDatagram>
 #include <QTimer>
@@ -21,6 +22,18 @@ static QString usn(const QByteArray &packet)
             return QString::fromUtf8(line.mid(colon + 1)).trimmed();
     }
     return {};
+}
+
+void wakeBambu(const QString &host)
+{
+    QHostInfo::lookupHost(host, QCoreApplication::instance(), [](const QHostInfo &info) {
+        for (const auto &address : info.addresses())
+            if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+                QUdpSocket socket;
+                for (const auto port : {2021, 1990}) socket.writeDatagram(search(port), address, port);
+                return;
+            }
+    });
 }
 
 void findBambuSerial(const QString &host, QObject *context, std::function<void(const QString &serial)> done)
@@ -54,16 +67,16 @@ void findBambuSerial(const QString &host, QObject *context, std::function<void(c
         QObject::connect(timeout, &QTimer::timeout, socket, [finish] { finish({}); });
         socket->bind(QHostAddress::AnyIPv4, 0);
         // UDP can drop a packet, and an idle P1P's Wi-Fi can sleep until the network wakes it.
-        // Like BambuSendJob's MQTT connect, ask up to four times two seconds apart.
+        // Ask BambuWakeAttempts times BambuWakeDelay apart, like the other Bambu connections.
         auto attempts = std::make_shared<int>(0);
         const auto ask = [socket, printer, retry, attempts] {
             for (const auto port : {2021, 1990}) socket->writeDatagram(search(port), printer, port);
-            if (++*attempts >= 4) retry->stop();
+            if (++*attempts >= BambuWakeAttempts) retry->stop();
         };
         QObject::connect(retry, &QTimer::timeout, socket, ask);
         ask();
-        retry->start(2000);
+        retry->start(BambuWakeDelay);
         timeout->setSingleShot(true);
-        timeout->start(9000);
+        timeout->start((BambuWakeAttempts - 1) * BambuWakeDelay + 3000);
     });
 }

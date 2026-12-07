@@ -1,25 +1,38 @@
 #include "gwaith/GwaithRuns.h"
 #include "app/Notifications.h"
 
-#include <QAction>
-#include <QMenu>
 #include <QPointer>
 
 #include <algorithm>
 
 static QString notificationId(GwaithAutoSlice *run) { return "gwaith:" + run->conversationId(); }
 
-GwaithRuns::GwaithRuns(Account &account, QNetworkAccessManager &network, Notifications &notifications, QMenu &menu, QAction *before,
+GwaithRuns::GwaithRuns(Account &account, QNetworkAccessManager &network, Notifications &notifications,
     std::function<void(const GwaithAutoSlice &)> open, Send send)
-    : account(account), network(network), notifications(notifications), open(std::move(open)), send(std::move(send))
+    : account(account), network(network), notifications(notifications), open(std::move(open)), send(std::move(send)) {}
+
+void GwaithRuns::showAll()
 {
-    showAll = new QAction(&menu);
-    showAll->setVisible(false);
-    menu.insertAction(before, showAll);
-    connect(showAll, &QAction::triggered, this, [this] {
-        dismissed.clear();
-        for (auto *run : runs) post(run);
-    });
+    dismissed.clear();
+    for (auto *run : runs) post(run);
+}
+
+GwaithRuns::Standing GwaithRuns::standing(GwaithConversation *conversation) const
+{
+    using State = MirdainTheme::State;
+    const auto own = std::find(runs.begin(), runs.end(), conversation);
+    if (conversation->phase() == GwaithConversation::Phase::Failed) return {conversation->status(), State::Failed};
+    if (conversation->phase() != GwaithConversation::Phase::Done) return {conversation->status(), State::Working};
+    if (own == runs.end()) return {conversation->status(), State::Done};
+    const auto &state = states.at(*own);
+    switch (state.delivery) {
+    case Delivery::Pending:
+    case Delivery::Sending: return {state.status.isEmpty() ? conversation->status() : state.status, State::Working};
+    case Delivery::Sent: return {state.status, State::Done};
+    case Delivery::NeedsUser: return {state.status, State::Attention};
+    case Delivery::Failed: return {state.status, State::Failed};
+    }
+    return {conversation->status(), State::Done};
 }
 
 void GwaithRuns::start(qint64 organization, const QStringList &paths, const GwaithAutoSlice::Printer &printer,
@@ -31,10 +44,8 @@ void GwaithRuns::start(qint64 organization, const QStringList &paths, const Gwai
     connect(run, &GwaithAutoSlice::changed, this, [this, run] {
         if (run->phase() == GwaithAutoSlice::Phase::Done && states[run].delivery == Delivery::Pending) deliver(run);
         if (!dismissed.count(run)) post(run);
-        updateMenu();
     });
     post(run);
-    updateMenu();
     run->start();
 }
 
@@ -69,7 +80,6 @@ void GwaithRuns::deliver(GwaithAutoSlice *run)
         states[guard] = error.isEmpty() ? State{Delivery::Sent, "Print requested on " + guard->target().name}
                                         : State{Delivery::Failed, error};
         if (!dismissed.count(guard)) post(guard);
-        updateMenu();
     });
 }
 
@@ -113,12 +123,4 @@ void GwaithRuns::dismiss(GwaithAutoSlice *run)
     } else {
         dismissed.insert(run);
     }
-    updateMenu();
-}
-
-void GwaithRuns::updateMenu()
-{
-    const auto working = std::count_if(runs.begin(), runs.end(), [this](GwaithAutoSlice *run) { return !settled(run); });
-    showAll->setText(working ? QString("Gwaith Activity (%1 working)…").arg(working) : "Gwaith Activity…");
-    showAll->setVisible(!runs.empty());
 }

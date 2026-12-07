@@ -1,6 +1,7 @@
 #pragma once
 
 #include "printers/PrinterSendJob.h"
+#include "printers/Esp3dMonitor.h"
 
 #include <QNetworkAccessManager>
 
@@ -10,6 +11,11 @@
 class Esp3dSender : public PrinterSender {
 public:
     QString protocol() const override { return "esp3d"; }
+    std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
+        const QString &) const override
+    {
+        return std::make_unique<Esp3dMonitor>(connection);
+    }
 
 protected:
     int defaultPort() const override { return 80; }

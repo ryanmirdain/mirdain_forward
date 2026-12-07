@@ -69,7 +69,7 @@ void ElegooSendJob::upload()
     request.setTransferTimeout(180000);
     auto *reply = network.post(request, form);
     form->setParent(reply);
-    emit progress(QString("Uploading %1%…").arg(offset * 100 / file.data.size()));
+    reportUpload(QString("Uploading %1%…").arg(offset * 100 / file.data.size()), offset, file.data.size());
     connect(reply, &QNetworkReply::finished, this, [this, reply, size = chunk.size()] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
@@ -84,7 +84,7 @@ void ElegooSendJob::upload()
         offset += size;
         if (offset < file.data.size()) upload();
         else {
-            emit progress("Upload complete - Preparing to print…");
+            report(SendStage::Starting, "Upload complete - Preparing to print…");
             // Give the printer time to index and parse the completed file.
             QTimer::singleShot(1500, this, [this] { startPrint(); });
         }
@@ -120,7 +120,7 @@ void ElegooSendJob::connectPrinter()
                 return;
             }
             startSent = true;
-            emit progress("Starting print…");
+            report(SendStage::Starting, "Starting print…");
             const int platformType = file.bedType.contains("Textured", Qt::CaseInsensitive) ? 0 : 1;
             sendCommand(128, {{"Filename", "/local/" + file.filename}, {"StartLayer", 0},
                 {"Calibration_switch", autoLevelBed ? 1 : 0}, {"PrintPlatformType", platformType},
@@ -141,7 +141,7 @@ void ElegooSendJob::connectPrinter()
 
 void ElegooSendJob::startPrint()
 {
-    emit progress("Connecting to printer controls…");
+    report(SendStage::Connecting, "Connecting to printer controls…");
     connect(&discovery, &QUdpSocket::connected, this, [this] { discovery.write("M99999"); });
     connect(&discovery, &QUdpSocket::errorOccurred, this, [this] {
         finish("Uploaded, but printer discovery failed: " + discovery.errorString());

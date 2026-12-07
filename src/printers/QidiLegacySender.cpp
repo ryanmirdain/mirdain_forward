@@ -66,7 +66,7 @@ void QidiLegacySendJob::send(PrinterFile input)
 {
     file = std::move(input);
     file.filename = file.filename.chopped(6).left(24) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(6) + ".gcode";
-    emit progress("Connecting to QIDI printer…");
+    report(SendStage::Connecting, "Connecting to QIDI printer…");
     command("M4001", "connection", [this](const QString &) {
         command("M4000", "status request", [this](const QString &status) {
             // "D:<printed>/<total>/<idle>": the last field is 1 while the printer is idle.
@@ -75,7 +75,8 @@ void QidiLegacySendJob::send(PrinterFile input)
                 emit failed("The QIDI printer is busy or did not report its status. The current job was left running.");
                 return;
             }
-            emit this->progress(QString("Uploading QIDI G-code… 0% · 0.0/%1 MiB").arg(file.data.size() / 1048576.0, 0, 'f', 1));
+            reportUpload(QString("Uploading QIDI G-code… 0% · 0.0/%1 MiB").arg(file.data.size() / 1048576.0, 0, 'f', 1),
+                0, file.data.size());
             command("M28 " + file.filename, "upload", [this](const QString &) { sendBlock(); });
         });
     });
@@ -85,7 +86,7 @@ void QidiLegacySendJob::send(PrinterFile input)
 void QidiLegacySendJob::sendBlock()
 {
     if (offset >= file.data.size()) {
-        emit progress("QIDI upload complete - Starting print…");
+        report(SendStage::Starting, "QIDI upload complete - Starting print…");
         command("M29 " + file.filename, "file save", [this](const QString &) {
             command(QString("M6030 \":%1\" I1").arg(file.filename), "print start", [this](const QString &) { emit completed(); });
         });
@@ -105,8 +106,8 @@ void QidiLegacySendJob::sendBlock()
         } else if (reply.contains("ok")) {
             offset = next;
             if (offset % (blockSize * 800) == 0)
-                emit progress(QString("Uploading QIDI G-code… %1% · %2/%3 MiB").arg(int(offset * 100 / file.data.size()))
-                    .arg(offset / 1048576.0, 0, 'f', 1).arg(file.data.size() / 1048576.0, 0, 'f', 1));
+                reportUpload(QString("Uploading QIDI G-code… %1% · %2/%3 MiB").arg(int(offset * 100 / file.data.size()))
+                    .arg(offset / 1048576.0, 0, 'f', 1).arg(file.data.size() / 1048576.0, 0, 'f', 1), offset, file.data.size());
         } else {
             emit failed("QIDI rejected an upload block: " + reply.trimmed());
             return;

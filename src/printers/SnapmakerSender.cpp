@@ -35,7 +35,7 @@ QNetworkRequest SnapmakerSendJob::request(const QString &path) const
 void SnapmakerSendJob::send(PrinterFile input)
 {
     file = std::move(input);
-    emit progress("Connecting to Snapmaker…");
+    report(SendStage::Connecting, "Connecting to Snapmaker…");
     if (token->isEmpty()) {
         connectPrinter();
         return;
@@ -63,7 +63,7 @@ void SnapmakerSendJob::connectPrinter()
             emit failed("Snapmaker did not return a connection token.");
             return;
         }
-        emit progress("Approve Mirdain Forward on the Snapmaker touchscreen…");
+        report(SendStage::Connecting, "Approve Mirdain Forward on the Snapmaker touchscreen…");
         approvalPolls = 0;
         awaitApproval();
     });
@@ -153,7 +153,7 @@ void SnapmakerSendJob::upload()
 
 void SnapmakerSendJob::startPrint()
 {
-    emit progress("Starting print…");
+    report(SendStage::Starting, "Starting print…");
     auto start = request("/api/v1/start_print");
     start.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
     auto *reply = network.post(start, QUrlQuery{{"token", *token}}.toString(QUrl::FullyEncoded).toUtf8());

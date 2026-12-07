@@ -12,6 +12,9 @@
 #include <WebView2.h>
 #include <wrl.h>
 
+#include <cmath>
+#include <map>
+#include <memory>
 #include <vector>
 
 using Microsoft::WRL::Callback;
@@ -44,6 +47,8 @@ public:
     ComPtr<ICoreWebView2> webview;
     // Called after the user closes the window.
     std::function<void()> closed;
+    // Called after the window is shown or hidden, including minimized and restored.
+    std::function<void()> visibilityChanged;
     // Bridge requests the page is waiting on Forward to answer; it isn't suspended meanwhile.
     int pendingRequests = 0;
 
@@ -145,6 +150,7 @@ protected:
                 resume();
                 controller->put_IsVisible(TRUE);
             }
+            if (visibilityChanged) visibilityChanged();
         }
         // Popups such as <select> lists are positioned from the parent window.
         if (event->type() == QEvent::Move) controller->NotifyParentWindowPositionChanged();
@@ -174,6 +180,14 @@ protected:
 
 }
 
+// A web view tab's site: a WebView2 controller of its own over the slicer's, in the same window.
+struct Embed {
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webview;
+    RECT bounds{};
+    bool visible = false;
+};
+
 struct SlicerWindow::Impl {
     Impl(SlicerWindow *owner, const QUrl &url, Handler handler) : owner(owner), url(url), handler(std::move(handler)) {}
     SlicerWindow *owner;
@@ -186,10 +200,18 @@ struct SlicerWindow::Impl {
     // The page the window loads once WebView2 is ready, and the latest main-frame navigation.
     QUrl current;
     QStringList openedFiles;
+    // The page's web view tabs, by the page's id for each.
+    std::map<QString, std::shared_ptr<Embed>> embeds;
 
     void start();
     void configure();
     void deliverOpenedFiles();
+    void updateEmbed(const QJsonObject &body);
+    void showEmbed(const Embed &embed);
+    void closeEmbed(const QString &id);
+    void snapshotEmbed(const QString &id, const std::function<void(int, const QJsonObject &)> &reply);
+    void closeEmbeds();
+    void openFilesInNewSession(const QStringList &paths);
 };
 
 void SlicerWindow::Impl::start()
@@ -197,6 +219,10 @@ void SlicerWindow::Impl::start()
     started = true;
     window.setWindowTitle("Mirdain Slicer");
     window.setMinimumSize(800, 560);
+    window.visibilityChanged = [this] {
+        for (const auto &[id, embed] : embeds) showEmbed(*embed);
+        if (owner->visibilityChanged) owner->visibilityChanged();
+    };
     window.resize(1440, 900);
     // Recalculate the frame so nativeEvent's WM_NCCALCSIZE removes the caption.
     SetWindowPos(reinterpret_cast<HWND>(window.winId()), nullptr, 0, 0, 0, 0,
@@ -265,6 +291,8 @@ void SlicerWindow::Impl::configure()
                 return S_OK;
             }
             current = target;
+            // The page that owned the web view tabs is going away.
+            closeEmbeds();
             return S_OK;
         }).Get(), &token);
 
@@ -298,6 +326,16 @@ void SlicerWindow::Impl::configure()
                 return S_OK;
             }
             const auto method = message.value("method").toString();
+            if (method == "webView" || method == "closeWebView") {
+                if (method == "webView") updateEmbed(message.value("body").toObject());
+                else closeEmbed(message.value("body").toObject().value("id").toString());
+                reply(200, {});
+                return S_OK;
+            }
+            if (method == "snapshotWebView") {
+                snapshotEmbed(message.value("body").toObject().value("id").toString(), reply);
+                return S_OK;
+            }
             if (method == "requestOpenedFiles") {
                 deliverOpenedFiles();
                 reply(200, {});
@@ -321,6 +359,148 @@ void SlicerWindow::Impl::configure()
         }).Get(), &token);
 
     // File pickers and downloads (to the user's Downloads folder) use WebView2's built-in UI.
+}
+
+// Creates the tab's web view at its url the first time, then moves it to the page's rect, in CSS
+// pixels from the page's top left, and shows or hides it.
+void SlicerWindow::Impl::updateEmbed(const QJsonObject &body)
+{
+    const auto id = body.value("id").toString();
+    auto &embed = embeds[id];
+    if (!embed) {
+        const QUrl target(body.value("url").toString());
+        if (target.scheme() != "https" && target.scheme() != "http") {
+            embeds.erase(id);
+            return;
+        }
+        embed = std::make_shared<Embed>();
+        std::weak_ptr<Embed> weak = embed;
+        environment->CreateCoreWebView2Controller(reinterpret_cast<HWND>(window.winId()),
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, weak, target](HRESULT result, ICoreWebView2Controller *controller) -> HRESULT {
+                    if (FAILED(result)) return result;
+                    const auto embed = weak.lock();
+                    // The page closed the tab while its web view was being created.
+                    if (!embed) return controller->Close();
+                    embed->controller = controller;
+                    controller->get_CoreWebView2(&embed->webview);
+                    // A web view tab browses its site freely and opens new windows in itself.
+                    EventRegistrationToken token;
+                    embed->webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [weak](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                            LPWSTR uri;
+                            args->get_Uri(&uri);
+                            const auto target = takeString(uri);
+                            args->put_Handled(TRUE);
+                            if (const auto embed = weak.lock()) embed->webview->Navigate(wide(target).c_str());
+                            return S_OK;
+                        }).Get(), &token);
+                    // An Open in slicer link downloads its model.
+                    embed->webview->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                        [weak](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                            LPWSTR uri;
+                            args->get_Uri(&uri);
+                            const auto file = slicerLinkFile(QUrl(takeString(uri)));
+                            if (file.isEmpty()) return S_OK;
+                            args->put_Cancel(TRUE);
+                            if (const auto embed = weak.lock()) embed->webview->Navigate(wide(file.toString(QUrl::FullyEncoded)).c_str());
+                            return S_OK;
+                        }).Get(), &token);
+                    // A model saves to a temporary file, without the download bar, and opens in a new session.
+                    ComPtr<ICoreWebView2_4> downloads;
+                    if (SUCCEEDED(embed->webview.As(&downloads))) downloads->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
+                        [this](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
+                            LPWSTR suggested;
+                            args->get_ResultFilePath(&suggested);
+                            const auto name = QFileInfo(takeString(suggested)).fileName();
+                            if (!isModelFile(name)) return S_OK;
+                            const auto path = modelDownloadPath(name);
+                            args->put_ResultFilePath(wide(QDir::toNativeSeparators(path)).c_str());
+                            args->put_Handled(TRUE);
+                            ComPtr<ICoreWebView2DownloadOperation> operation;
+                            args->get_DownloadOperation(&operation);
+                            EventRegistrationToken stateToken;
+                            return operation->add_StateChanged(Callback<ICoreWebView2StateChangedEventHandler>(
+                                [this, path](ICoreWebView2DownloadOperation *operation, IUnknown *) -> HRESULT {
+                                    COREWEBVIEW2_DOWNLOAD_STATE state;
+                                    operation->get_State(&state);
+                                    if (state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) openFilesInNewSession({path});
+                                    return S_OK;
+                                }).Get(), &stateToken);
+                        }).Get(), &token);
+                    showEmbed(*embed);
+                    return embed->webview->Navigate(wide(target.toString(QUrl::FullyEncoded)).c_str());
+                }).Get());
+    }
+    // The page's CSS pixels are the slicer view's physical pixels over its scale and zoom.
+    ComPtr<ICoreWebView2Controller3> scaled;
+    double scale = 1, zoom = 1;
+    if (SUCCEEDED(window.controller.As(&scaled))) scaled->get_RasterizationScale(&scale);
+    window.controller->get_ZoomFactor(&zoom);
+    const auto pixels = [&](const char *name) { return LONG(std::lround(body.value(name).toDouble() * scale * zoom)); };
+    embed->bounds = {pixels("x"), pixels("y"), pixels("x") + pixels("width"), pixels("y") + pixels("height")};
+    embed->visible = body.value("visible").toBool();
+    showEmbed(*embed);
+}
+
+// A web view follows the page's visibility for it, and hides with the window.
+void SlicerWindow::Impl::showEmbed(const Embed &embed)
+{
+    if (!embed.controller) return;
+    embed.controller->put_Bounds(embed.bounds);
+    embed.controller->put_IsVisible(embed.visible && !window.hidden());
+}
+
+// Answers with a JPEG data URL of what the tab's web view shows, which the page draws in its
+// place while its own menus are open; 404 while the view has nothing to show.
+void SlicerWindow::Impl::snapshotEmbed(const QString &id, const std::function<void(int, const QJsonObject &)> &reply)
+{
+    const auto found = embeds.find(id);
+    if (found == embeds.end() || !found->second->webview || !found->second->visible) {
+        reply(404, {});
+        return;
+    }
+    ComPtr<IStream> stream;
+    CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+    found->second->webview->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>([stream, reply](HRESULT result) -> HRESULT {
+            if (FAILED(result)) {
+                reply(404, {});
+                return S_OK;
+            }
+            STATSTG stat;
+            stream->Stat(&stat, STATFLAG_NONAME);
+            QByteArray jpeg(qsizetype(stat.cbSize.QuadPart), Qt::Uninitialized);
+            stream->Seek({}, STREAM_SEEK_SET, nullptr);
+            ULONG read = 0;
+            stream->Read(jpeg.data(), ULONG(jpeg.size()), &read);
+            jpeg.truncate(read);
+            reply(200, {{"image", "data:image/jpeg;base64," + QString::fromLatin1(jpeg.toBase64())}});
+            return S_OK;
+        }).Get());
+}
+
+void SlicerWindow::Impl::closeEmbed(const QString &id)
+{
+    const auto found = embeds.find(id);
+    if (found == embeds.end()) return;
+    if (found->second->controller) found->second->controller->Close();
+    embeds.erase(found);
+}
+
+void SlicerWindow::Impl::closeEmbeds()
+{
+    for (const auto &[id, embed] : embeds)
+        if (embed->controller) embed->controller->Close();
+    embeds.clear();
+}
+
+// Queues models as opened files and has the page open a new session tab, which asks for them
+// once it loads. A slicer without mirdainForwardNewSession takes them in its current tab.
+void SlicerWindow::Impl::openFilesInNewSession(const QStringList &paths)
+{
+    openedFiles.append(paths);
+    webview->ExecuteScript(L"window.mirdainForwardNewSession?.() || window.dispatchEvent(new Event('mirdainforwardopen'))", nullptr);
 }
 
 // Posts the queued models as read-only FileSystemFileHandles, which the page turns into Files.
@@ -359,6 +539,8 @@ void SlicerWindow::load(const QUrl &target)
 }
 
 bool SlicerWindow::showingSlicer() const { return isSlicerHost(url, impl->current.host()); }
+
+bool SlicerWindow::visible() const { return !impl->window.hidden(); }
 
 void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 {

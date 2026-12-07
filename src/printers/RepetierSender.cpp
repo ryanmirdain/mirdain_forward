@@ -29,7 +29,7 @@ void RepetierSendJob::send(PrinterFile input)
 {
     file = std::move(input);
     file.filename = file.filename.chopped(6).left(48) + "-" + QUuid::createUuid().toString(QUuid::Id128).left(6) + ".gcode";
-    emit progress("Checking printer in Repetier-Server…");
+    report(SendStage::Connecting, "Checking printer in Repetier-Server…");
     auto url = origin;
     url.setPath("/printer/list");
     QNetworkRequest request(url);

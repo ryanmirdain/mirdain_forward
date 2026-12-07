@@ -2,9 +2,13 @@
 
 #include "app/LocalAddress.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 
 #include <functional>
 #include <memory>
@@ -59,6 +63,11 @@ public:
     // Called when the user closes the window (its close button, the page's caption button, or
     // Close Window). Forward keeps running unless this quits it. The generic build has no window.
     std::function<void()> closed;
+    // Whether the window is on screen: shown and not minimized (nor, on macOS, hidden with the
+    // app). The generic build has no window, so never.
+    bool visible() const;
+    // Called after the window is shown, closed, minimized or restored, so visible() may differ.
+    std::function<void()> visibilityChanged;
 
     struct Impl;
 
@@ -83,4 +92,32 @@ inline bool isSlicerHost(const QUrl &slicer, const QString &host)
 inline bool isWindowPage(const QUrl &slicer, const QUrl &url)
 {
     return isSlicerHost(slicer, url.host()) || isForwardPage(url);
+}
+
+// Web view tabs import the models they download into a new slicer session; other downloads save
+// to Downloads as usual.
+inline bool isModelFile(const QString &name)
+{
+    const auto suffix = QFileInfo(name).suffix().toLower();
+    return suffix == "stl" || suffix == "3mf" || suffix == "step" || suffix == "stp";
+}
+
+// A model site's Open in slicer link, such as prusaslicer://open?file=<url>: the file's URL, or
+// empty for any other URL. A web view tab downloads it instead.
+inline QUrl slicerLinkFile(const QUrl &url)
+{
+    static const QStringList schemes{"prusaslicer", "bambustudio", "orcaslicer"};
+    if (!schemes.contains(url.scheme().toLower())) return {};
+    const QUrl file(QUrlQuery(url).queryItemValue("file", QUrl::FullyDecoded));
+    return file.scheme() == "https" || file.scheme() == "http" ? file : QUrl();
+}
+
+// Where a web view tab saves a model it downloads: a new folder in the temporary folder, so the
+// file keeps its own name, which the slicer shows as the part's name.
+inline QString modelDownloadPath(const QString &name)
+{
+    const QDir folder(QStandardPaths::writableLocation(QStandardPaths::TempLocation) + "/Mirdain Forward Downloads/"
+        + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    folder.mkpath(".");
+    return folder.filePath(QFileInfo(name).fileName());
 }

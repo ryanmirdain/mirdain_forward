@@ -16,6 +16,7 @@ bool SlicerWindow::evaluate(const QString &) { return false; }
 void SlicerWindow::accountChanged() {}
 // The browser keeps whatever Forward opened; show() opens the slicer in a new tab.
 bool SlicerWindow::showingSlicer() const { return true; }
+bool SlicerWindow::visible() const { return false; }
 void SlicerWindow::showPage(const QUrl &page) { openInSupportedBrowser(page); }
 // The slicer opens in a browser, which Forward cannot hand files to.
 void SlicerWindow::openFiles(const QStringList &paths) { if (!paths.isEmpty()) show(); }

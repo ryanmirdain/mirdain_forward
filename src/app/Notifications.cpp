@@ -83,10 +83,18 @@ void Notifications::dismiss(const QString &id)
     if (dismissed) dismissed();
 }
 
+void Notifications::setWindowVisible(bool visible)
+{
+    if (visible == windowVisible) return;
+    windowVisible = visible;
+    if (NotificationOverlay::available()) refresh();
+}
+
 void Notifications::refresh()
 {
     QList<NotificationOverlay::Item> items;
-    for (const auto &item : shown)
-        items.append({item.id, item.title, item.body, item.indicator, item.progress, bool(item.activated)});
+    if (!windowVisible)
+        for (const auto &item : shown)
+            items.append({item.id, item.title, item.body, item.indicator, item.progress, bool(item.activated)});
     overlay.show(items);
 }
