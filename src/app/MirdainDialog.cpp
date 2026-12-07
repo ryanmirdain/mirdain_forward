@@ -1,14 +1,12 @@
 #include "app/MirdainDialog.h"
 
 #include <QFontDatabase>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QScreen>
 #include <QTextEdit>
 #include <QVBoxLayout>
 
@@ -28,8 +26,8 @@ QFont MirdainTheme::aileron(bool semiBold, int pixels)
 
 using namespace MirdainTheme;
 
-// Room around the card for the shadow it draws, the card's corner radius, and its padding.
-static constexpr int ShadowMargin = 22, Radius = 10, Padding = 22, Width = 440, BadgeSize = 30;
+// The card's corner radius, its padding, and its width.
+static constexpr int Radius = 10, Padding = 22, Width = 440;
 
 static QString rgb(const QColor &color) { return color.name(QColor::HexRgb); }
 
@@ -86,36 +84,6 @@ QIcon MirdainTheme::stateIcon(State state)
     return icon;
 }
 
-// A ring in the kind's color around its glyph: a check, an !, or an i.
-static QPixmap badge(MirdainDialog::Kind kind, qreal scale)
-{
-    QPixmap pixmap(QSize(BadgeSize, BadgeSize) * scale);
-    pixmap.setDevicePixelRatio(scale);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    auto color = kindColor(kind);
-    auto fill = color;
-    fill.setAlphaF(0.14);
-    painter.setPen(QPen(color, 1.5));
-    painter.setBrush(fill);
-    painter.drawEllipse(QRectF(1, 1, BadgeSize - 2, BadgeSize - 2));
-    QPen stroke(color, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-    painter.setPen(stroke);
-    const qreal c = BadgeSize / 2.0;
-    if (kind == MirdainDialog::Kind::Success) {
-        painter.drawPolyline(QPolygonF{{c - 6, c}, {c - 1.5, c + 4.5}, {c + 6.5, c - 4.5}});
-    } else {
-        // ! for a warning, i for information: a bar and a dot, the dot below or above.
-        const bool warning = kind == MirdainDialog::Kind::Warning;
-        painter.drawLine(QPointF(c, warning ? c - 6.5 : c - 1.5), QPointF(c, warning ? c + 1.5 : c + 6.5));
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawEllipse(QPointF(c, warning ? c + 6 : c - 6), 1.5, 1.5);
-    }
-    return pixmap;
-}
-
 MirdainDialog::MirdainDialog(const Content &content) : kind(content.kind)
 {
     setWindowTitle(content.title);
@@ -138,23 +106,14 @@ MirdainDialog::MirdainDialog(const Content &content) : kind(content.kind)
         .arg(rgb(Text), rgb(Text.darker(108)), rgb(Muted), rgb(Surface), rgb(Line), rgb(Accent), rgb(Border), rgb(Background)));
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(ShadowMargin + Padding, ShadowMargin + Padding, ShadowMargin + Padding, ShadowMargin + Padding - 4);
+    layout->setContentsMargins(Padding, Padding, Padding, Padding - 4);
     layout->setSpacing(10);
     layout->setSizeConstraint(QLayout::SetFixedSize);
 
-    auto *heading = new QHBoxLayout;
-    heading->setSpacing(12);
-    auto *icon = new QLabel;
-    const auto scale = screen() ? screen()->devicePixelRatio() : qApp->devicePixelRatio();
-    icon->setPixmap(badge(kind, scale));
-    icon->setFixedSize(BadgeSize, BadgeSize);
-    heading->addWidget(icon, 0, Qt::AlignTop);
     auto *title = new QLabel(content.title);
     title->setFont(aileron(true, 17));
     title->setWordWrap(true);
-    title->setMinimumHeight(BadgeSize);
-    heading->addWidget(title, 1);
-    layout->addLayout(heading);
+    layout->addWidget(title);
 
     const auto textWidth = Width - 2 * Padding;
     auto addText = [&](const QString &text, const char *name, int pixels) {
@@ -233,14 +192,7 @@ void MirdainDialog::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    const QRectF card = QRectF(rect()).adjusted(ShadowMargin, ShadowMargin, -ShadowMargin, -ShadowMargin);
-    // A soft shadow, a little below the card: rings of falling opacity.
-    painter.setPen(Qt::NoPen);
-    for (int step = ShadowMargin; step > 0; step -= 2) {
-        QColor shade(0, 0, 0, int(70.0 * (1.0 - double(step) / ShadowMargin) * (1.0 - double(step) / ShadowMargin)));
-        painter.setBrush(shade);
-        painter.drawRoundedRect(card.adjusted(-step, -step + 6, step, step + 6), Radius + step, Radius + step);
-    }
+    const QRectF card = rect();
     QPainterPath outline;
     outline.addRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), Radius, Radius);
     painter.setPen(QPen(Border, 1));

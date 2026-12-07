@@ -201,7 +201,7 @@ open the run in the slicer while its session is still open. A run's row is click
 only while it has a session: clicking opens that session and its chat in the slicer.
 Before Gwaith creates one, or after it disconnects from it (ending it), the row shows no
 hover or hand cursor and ignores clicks.
-**Gwaith Activity** in the menu (titled with how many are working) lists every Gwaith
+**Gwaith Activity** in the menu (titled with how many are working, hidden until there is one) lists every Gwaith
 conversation Forward is running, these runs and MCP clients' `ask_gwaith` alike (one entry
 per conversation, for its latest run), each with an icon for where it stands and what Gwaith
 is doing: the tool it is calling, the heading of its latest reasoning summary, or writing its

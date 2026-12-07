@@ -262,8 +262,8 @@ public:
             }}, this);
         mcp->registerRoutes(server);
         // Every Gwaith conversation Forward is running, auto-slices and MCP clients' alike, with
-        // what Gwaith is doing in each. Its title counts the ones working whenever the menu opens;
-        // its entries are rebuilt each time it opens.
+        // what Gwaith is doing in each. Hidden while there are none; its title counts the ones
+        // working whenever the menu opens; its entries are rebuilt each time it opens.
         activity = new QMenu("Gwaith Activity", &menu);
         menu.insertMenu(status, activity);
         connect(activity, &QMenu::aboutToShow, this, [this] { fillActivity(); });
@@ -537,6 +537,7 @@ private:
         const auto working = std::count_if(latest.begin(), latest.end(),
             [this](GwaithConversation *run) { return gwaith->standing(run).state == MirdainTheme::State::Working; });
         activity->setTitle(working ? QString("Gwaith Activity (%1 working)").arg(working) : "Gwaith Activity");
+        activity->menuAction()->setVisible(!latest.isEmpty());
     }
 
     // One entry per conversation: its icon and what it is about, with what Gwaith is doing or how it
@@ -546,7 +547,6 @@ private:
         qDeleteAll(activity->findChildren<QMenu *>(Qt::FindDirectChildrenOnly));
         activity->clear();
         const auto latest = latestConversations();
-        if (latest.isEmpty()) activity->addAction("Nothing yet: drop models on the icon, or ask from Claude")->setEnabled(false);
         const QFontMetrics metrics(activity->font());
         for (auto *conversation : latest) {
             QPointer<GwaithConversation> run(conversation);
