@@ -234,8 +234,9 @@ replies (no server-sent events) and is a self-contained module: `McpHost` lists 
 things it takes from the rest of Forward, and leaving `McpServer` unconstructed removes it.
 
 The menu's **MCP** submenu connects a client. **Connect Claude…** runs the command below
-with `--scope user` (every project), finding `claude` on the PATH or where its installers put
-it, after removing any earlier entry. **Connect Codex…** writes an
+with `--scope user` (every project), finding `claude` where its installers put it, then on the PATH
+(never the Claude desktop app's `WindowsApps` alias, which opens the app), after removing any
+earlier entry. **Connect Codex…** writes an
 `[mcp_servers.mirdain-forward]` table into `$CODEX_HOME/config.toml` (default
 `~/.codex/config.toml`), replacing an earlier one and keeping the rest of the file. Either
 falls back to copying what connects it when it can't. **Connect Other Client…** copies a
@@ -250,6 +251,9 @@ Every request needs that pairing token, created on first use and kept in `printe
 (section `mcp`, key `token`); delete the key to issue a new one. Requests with an `Origin`
 header (browsers) or another `Host` than `127.0.0.1:18744` or `localhost:18744` are refused,
 so web pages cannot reach the tools, including through DNS rebinding.
+
+The `initialize` reply's `serverInfo` carries a title, the website, and Forward's app icon as a
+PNG data URI (`assets/mcp-icon.png`), for clients that show servers' icons.
 
 | Tool | What it does |
 |---|---|

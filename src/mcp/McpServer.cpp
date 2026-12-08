@@ -91,12 +91,18 @@ void McpServer::connectClaude()
         showCopied("Connect Claude Code", command,
             why + " The command that connects it to Mirdain Forward is on your clipboard: run it in a terminal.");
     };
-    // Apps started from the Dock or Explorer don't get the shell's PATH: look where Claude
-    // Code's installers put it too.
-    const QStringList extra{QDir::home().filePath(".local/bin"), QDir::home().filePath(".claude/local"),
+    // Apps started from the Dock or Explorer don't get the shell's PATH, and Claude Code's Windows
+    // installers may not add theirs to it: look where they put it first, then on PATH. On Windows,
+    // PATH's claude can be the Claude desktop app's WindowsApps alias, which opens the app instead
+    // of running Claude Code.
+    QStringList extra{QDir::home().filePath(".local/bin"), QDir::home().filePath(".claude/local"),
         "/opt/homebrew/bin", "/usr/local/bin", QDir::home().filePath(".npm-global/bin")};
-    auto claude = QStandardPaths::findExecutable("claude");
-    if (claude.isEmpty()) claude = QStandardPaths::findExecutable("claude", extra);
+#ifdef Q_OS_WIN
+    extra.append(QDir(qEnvironmentVariable("APPDATA")).filePath("npm"));
+#endif
+    auto claude = QStandardPaths::findExecutable("claude", extra);
+    if (claude.isEmpty()) claude = QStandardPaths::findExecutable("claude");
+    if (claude.contains("WindowsApps", Qt::CaseInsensitive)) claude.clear();
     if (claude.isEmpty()) {
         copyInstead("Forward couldn’t find Claude Code on this computer.");
         return;
@@ -222,9 +228,18 @@ void McpServer::dispatch(const QJsonObject &message, std::function<void(const QJ
     const auto params = message.value("params").toObject();
     if (method == "initialize") {
         const auto requested = params.value("protocolVersion").toString();
+        // Forward's app icon, for clients that show servers' icons (MCP 2025-11-25). A data URI,
+        // since a client may fetch an icon from elsewhere than this machine.
+        static const auto icon = [] {
+            QFile file(":/assets/mcp-icon.png");
+            file.open(QIODevice::ReadOnly);
+            return QString("data:image/png;base64," + file.readAll().toBase64());
+        }();
         reply(rpcResult(id, {{"protocolVersion", requested.isEmpty() ? LatestProtocol : requested},
             {"capabilities", QJsonObject{{"tools", QJsonObject{{"listChanged", false}}}}},
-            {"serverInfo", QJsonObject{{"name", "mirdain-forward"}, {"version", QApplication::applicationVersion()}}},
+            {"serverInfo", QJsonObject{{"name", "mirdain-forward"}, {"title", "Mirdain Forward"},
+                {"version", QApplication::applicationVersion()}, {"websiteUrl", "https://mirdainsystems.com"},
+                {"icons", QJsonArray{QJsonObject{{"src", icon}, {"mimeType", "image/png"}, {"sizes", QJsonArray{"128x128"}}}}}}},
             {"instructions", "Mirdain Forward: slicing sessions in Mirdain's web slicer, Gwaith (Mirdain's slicing "
                 "assistant), and the user's 3D printers on their network. Typical flow: create_session; ask_gwaith with the "
                 "session_id to prepare and slice it; send_to_printer after the user confirms the printer and plate."}}));

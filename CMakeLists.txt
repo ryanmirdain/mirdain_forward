@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(mirdain_forward VERSION 1.5.3 LANGUAGES C CXX)
+project(mirdain_forward VERSION 1.6.0 LANGUAGES C CXX)
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -93,6 +93,7 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
 )
 qt_add_resources(mirdain_forward assets PREFIX "/" FILES
     assets/mirdain-mark.png
+    assets/mcp-icon.png
     assets/fonts/Aileron-Regular.otf
     assets/fonts/Aileron-SemiBold.otf
 )
