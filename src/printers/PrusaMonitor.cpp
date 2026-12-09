@@ -1,5 +1,8 @@
 #include "printers/PrusaMonitor.h"
 #include "printers/PrinterSendJob.h"
+#ifdef FORWARD_RTSP
+#include "printers/RtspCamera.h"
+#endif
 
 #include <QAuthenticator>
 #include <QDateTime>
@@ -44,6 +47,15 @@ PrusaMonitor::PrusaMonitor(const QJsonObject &connection)
     });
     snapshot.setSingleShot(true);
     connect(&snapshot, &QTimer::timeout, this, &PrusaMonitor::fetchSnapshot);
+    // A bare address is a Buddy3D, whose local stream is rtsp://<address>/live; a full URL is any RTSP camera.
+    const auto cameraAddress = connection.value("camera_ip").toString().trimmed();
+    if (cameraAddress.startsWith("rtsp://") || cameraAddress.startsWith("rtsps://")) {
+        cameraUrl = QUrl(cameraAddress);
+        cameraName = "camera";
+    } else if (!cameraAddress.isEmpty()) {
+        cameraUrl = QUrl("rtsp://" + cameraAddress + "/live");
+        cameraName = "Buddy3D camera";
+    }
 }
 
 PrusaMonitor::~PrusaMonitor()
@@ -55,7 +67,8 @@ PrusaMonitor::~PrusaMonitor()
 void PrusaMonitor::start()
 {
     poll();
-    fetchSnapshot();
+    if (cameraUrl.isEmpty()) fetchSnapshot();
+    else connectCamera();
 }
 
 QNetworkRequest PrusaMonitor::request(const QString &path) const
@@ -145,6 +158,22 @@ void PrusaMonitor::fetchSnapshot()
     });
 }
 
+void PrusaMonitor::connectCamera()
+{
+#ifdef FORWARD_RTSP
+    camera = std::make_unique<RtspCamera>(cameraUrl, cameraName,
+        "Check the camera's address, and turn on its RTSP stream in the Prusa app.");
+    connect(camera.get(), &CameraFeed::failed, this, [this](const QString &message) {
+        cameraError = message;
+        camera.release()->deleteLater();
+        QTimer::singleShot(ReconnectDelay, this, &PrusaMonitor::connectCamera);
+    });
+    camera->start();
+#else
+    cameraError = QString("This %1 streams RTSP, which this build of Forward does not read.").arg(cameraName);
+#endif
+}
+
 void PrusaMonitor::control(const QJsonObject &command)
 {
     if (!online) throw std::runtime_error("The printer is not connected yet.");
@@ -201,6 +230,11 @@ QJsonObject PrusaMonitor::status() const
     const auto remaining = current.value("time_remaining");
     const auto problem = printer.value("status_printer").toObject();
     QJsonValue printError = null;
+    // The RTSP camera's latest JPEG, or PrusaLink's last snapshot.
+    const auto image = camera ? camera->frame() : frame;
+    const auto imageType = camera ? QString("image/jpeg") : frameType;
+    const qint64 imageAt = camera ? camera->frameAt() : frameAt;
+    const bool imageConnected = camera ? camera->connected() : cameraConnected;
     if (problem.value("ok") == false && problem.contains("message")) printError = problem.value("message");
     else if (state == "ERROR" || state == "ATTENTION") printError = state;
     QJsonValue filePath = null;
@@ -223,12 +257,13 @@ QJsonObject PrusaMonitor::status() const
         {"fans", QJsonObject{{"hotend", orNull(printer.value("fan_hotend"))}, {"print", orNull(printer.value("fan_print"))}}},
         {"errors", QJsonObject{{"print_error", printError}, {"hms", null}}},
         {"filaments", QJsonArray()},
-        {"camera", QJsonObject{{"connected", cameraConnected},
-            {"image", frame.isEmpty() ? null
-                : QJsonValue("data:" + frameType + ";base64," + QString::fromLatin1(frame.toBase64()))},
-            {"captured_at", frameAt ? QJsonValue(frameAt) : null},
-            {"error", cameraConnected || cameraError.isEmpty() ? null : QJsonValue(cameraError)}}},
-        {"capabilities", QJsonObject{{"move", false}, {"speed", false}, {"camera", !frame.isEmpty()}, {"z", "head"}}},
+        {"camera", QJsonObject{{"connected", imageConnected},
+            {"image", image.isEmpty() ? null
+                : QJsonValue("data:" + imageType + ";base64," + QString::fromLatin1(image.toBase64()))},
+            {"captured_at", imageAt ? QJsonValue(imageAt) : null},
+            {"error", imageConnected || cameraError.isEmpty() ? null : QJsonValue(cameraError)}}},
+        {"capabilities", QJsonObject{{"move", false}, {"speed", false},
+            {"camera", !image.isEmpty() || !cameraUrl.isEmpty()}, {"z", "head"}}},
         {"report", QJsonObject{{"status", report}, {"job", job}}},
     };
 }

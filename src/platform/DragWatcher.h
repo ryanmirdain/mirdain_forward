@@ -15,7 +15,7 @@ class QSystemTrayIcon;
 // the panel.
 class DragWatcher {
 public:
-    // printerId is the custom printer ID, empty for a printer set up without one. With no
+    // printerId is the organization printer's ID, empty for a printer set up without one. With no
     // printers, the panel shows a single box whose target has an empty name.
     struct Target { QString printerId; QString name; };
     using Targets = std::function<QList<Target>()>;

@@ -1,15 +1,8 @@
 #include "printers/BambuFilaments.h"
-#include "printers/BambuDiscovery.h"
-#include "printers/BambuMqtt.h"
-#include "printers/PrinterSendJob.h"
 
 #include <QJsonDocument>
-#include <QMqttSubscription>
 #include <QRegularExpression>
 #include <QSet>
-#include <QSslConfiguration>
-#include <QSslSocket>
-#include <QUuid>
 
 #include <algorithm>
 #include <array>
@@ -89,91 +82,6 @@ QJsonValue BambuFilaments::merge(const QJsonValue &previous, const QJsonValue &u
         return merged;
     }
     return update;
-}
-
-BambuFilaments::BambuFilaments(const QJsonObject &connection, const QString &printerModel)
-    : printerModel(printerModel)
-{
-    const auto url = PrinterSendJob::connectionUrl(connection, "mqtts", 8883);
-    serial = connection.value("serial_number").toString().trimmed();
-    const auto accessCode = connection.value("access_code").toString().trimmed();
-    if (serial.isEmpty() || serial.contains('/') || serial.contains('+') || serial.contains('#') || accessCode.isEmpty())
-        throw std::runtime_error("Bambu LAN requires serial_number and access_code from the printer's LAN settings.");
-    mqtt.setHostname(url.host());
-    mqtt.setPort(url.port());
-    mqtt.setProtocolVersion(QMqttClient::MQTT_3_1_1);
-    mqtt.setClientId("mirdain_" + QUuid::createUuid().toString(QUuid::Id128).left(12));
-    mqtt.setUsername("bblp");
-    mqtt.setPassword(accessCode);
-    timeout.setSingleShot(true);
-    connect(&timeout, &QTimer::timeout, this, [this] {
-        finish("Bambu filament status timed out. Check the address, serial number, LAN access code, and Developer Mode.");
-    });
-}
-
-void BambuFilaments::start()
-{
-    connect(&mqtt, &QMqttClient::connected, this, [this] {
-        connected = true;
-        auto *subscription = mqtt.subscribe(QMqttTopicFilter("device/" + serial + "/report"));
-        if (!subscription) {
-            finish("Bambu report subscription failed.");
-            return;
-        }
-        connect(subscription, &QMqttSubscription::stateChanged, this, [this](QMqttSubscription::SubscriptionState state) {
-            if (state == QMqttSubscription::Subscribed)
-                mqtt.publish(QMqttTopicName("device/" + serial + "/request"), QJsonDocument(QJsonObject{{"pushing",
-                    QJsonObject{{"command", "pushall"}, {"sequence_id", "0"}, {"version", 1}, {"push_target", 1}}}})
-                    .toJson(QJsonDocument::Compact), 0);
-            else if (state == QMqttSubscription::Error) finish("Bambu report subscription was rejected.");
-        });
-    });
-    connect(&mqtt, &QMqttClient::errorChanged, this, [this](QMqttClient::ClientError error) {
-        if (connected && error != QMqttClient::NoError)
-            finish(bambuMqttError(mqtt, error));
-    });
-    connect(&mqtt, &QMqttClient::disconnected, this, [this] {
-        if (connected) {
-            finish("Bambu disconnected before reporting filaments.");
-            return;
-        }
-        // A failed connection attempt. Qt reports the error after the state change.
-        QTimer::singleShot(0, this, [this] {
-            if (done) return;
-            if (mqtt.error() == QMqttClient::TransportInvalid && connectAttempts < BambuWakeAttempts) {
-                wakeBambu(mqtt.hostname());
-                QTimer::singleShot(BambuWakeDelay, this, [this] { if (!done) connectMqtt(); });
-                return;
-            }
-            finish(bambuMqttError(mqtt, mqtt.error()));
-        });
-    });
-    connect(&mqtt, &QMqttClient::messageReceived, this, [this](const QByteArray &bytes, const QMqttTopicName &) {
-        receive(QJsonDocument::fromJson(bytes).object().value("print").toObject());
-    });
-    // Bambu LAN services use the printer's self-signed certificate.
-    tls = QSslConfiguration::defaultConfiguration();
-    tls.setPeerVerifyMode(QSslSocket::VerifyNone);
-    connectMqtt();
-}
-
-void BambuFilaments::connectMqtt()
-{
-    ++connectAttempts;
-    timeout.start(15000);
-    mqtt.connectToHostEncrypted(tls);
-}
-
-void BambuFilaments::receive(const QJsonObject &report)
-{
-    if (done) return;
-    for (const QString &key : QStringList{"ams", "vt_tray", "vir_slot"})
-        if (report.contains(key)) inventory.insert(key, merge(inventory.value(key), report.value(key)));
-    // The pushall response is a full status report, including gcode_state and the inventory.
-    if (report.contains("gcode_state") && (inventory.contains("ams") || inventory.contains("vt_tray") || inventory.contains("vir_slot"))) {
-        emit completed(units(inventory, printerModel));
-        finish();
-    }
 }
 
 // Port of mirdain_printer_client BambuBackend._filament_units.
@@ -381,14 +289,4 @@ BambuAmsMapping BambuFilaments::resolve(const QByteArray &bindingsJson, const QJ
         mapping2 = {};
     }
     return {useAms, mapping, mapping2};
-}
-
-void BambuFilaments::finish(const QString &error)
-{
-    if (done) return;
-    done = true;
-    timeout.stop();
-    mqtt.disconnect(this);
-    mqtt.disconnectFromHost();
-    if (!error.isEmpty()) emit failed(error);
 }

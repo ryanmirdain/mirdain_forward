@@ -10,7 +10,6 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
-AppMutex=MirdainForwardRunning
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayIcon={app}\mirdain_forward.exe
@@ -69,13 +68,27 @@ begin
   Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Mirdain Forward');
 end;
 
-// AppMutex only sees builds since self-updating. Older ones, and copies run from outside {app},
-// still hold Forward's single-instance lock, so a freshly installed Forward would hand off to them
-// and exit. Stop every running Forward before installing.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Stops every running Forward and its Link helper, wherever they run from, so their files can be
+// replaced or removed. A running copy would also keep Forward's single-instance lock, and a freshly
+// installed Forward would hand off to it and exit.
+procedure StopForward;
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM mirdain_forward.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM mirdain_forward.exe /IM forward_link.exe', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+  // Termination finishes after taskkill returns; give Windows a moment to release the files.
+  Sleep(1000);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopForward;
   Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  StopForward;
+  Result := True;
 end;

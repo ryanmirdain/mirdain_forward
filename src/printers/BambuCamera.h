@@ -1,25 +1,20 @@
 #pragma once
 
-#include <QByteArray>
-#include <QObject>
+#include "printers/CameraFeed.h"
+
 #include <QSslSocket>
 #include <QTimer>
 
 // A Bambu P1/A1 chamber camera: JPEG frames over TLS on port 6000, after an 80-byte login
-// with the LAN access code. X1 and H2 cameras stream RTSP on port 322 instead.
-class BambuCamera : public QObject {
-    Q_OBJECT
-
+// with the LAN access code. X1, H2 and X2 cameras stream RTSP on port 322 instead (RtspCamera).
+class BambuCamera : public CameraFeed {
 public:
     BambuCamera(const QString &host, const QString &accessCode);
     ~BambuCamera() override;
-    void start();
-    QByteArray frame() const { return latest; }
-    qint64 frameAt() const { return latestAt; }
-    bool connected() const { return socket.state() == QAbstractSocket::ConnectedState && !latest.isEmpty(); }
-
-signals:
-    void failed(const QString &message);
+    void start() override;
+    QByteArray frame() const override { return latest; }
+    qint64 frameAt() const override { return latestAt; }
+    bool connected() const override { return socket.state() == QAbstractSocket::ConnectedState && !latest.isEmpty(); }
 
 private:
     QSslSocket socket;

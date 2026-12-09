@@ -3,7 +3,6 @@
 #include "app/LocalAddress.h"
 
 #include <QCryptographicHash>
-#include <QDesktopServices>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRandomGenerator>
@@ -14,7 +13,6 @@
 static const QString AuthDomain = "https://auth.mirdainsystems.com";
 static const QString ClientId = "60vq9lui8oji9egopaj0v0idl9";
 static const QString RedirectUri = QString("http://localhost:%1/callback").arg(ForwardPort);
-static const QString ApiUrl = FORWARD_API_URL;
 
 static QByteArray base64Url(const QByteArray &bytes)
 {
@@ -35,7 +33,8 @@ static QJsonObject claims(const QString &token)
         QByteArray::Base64UrlEncoding)).object();
 }
 
-Account::Account(AppConfig &config, QNetworkAccessManager &network) : config(config), network(network) {}
+Account::Account(AppConfig &config, QNetworkAccessManager &network, const QString &apiUrl, bool readOnly)
+    : config(config), network(network), apiUrl(apiUrl), readOnly(readOnly) {}
 
 bool Account::signedIn() const
 {
@@ -70,7 +69,7 @@ void Account::beginSignIn()
         {"code_challenge_method", "S256"}, {"state", state}};
     QUrl url(AuthDomain + "/oauth2/authorize");
     url.setQuery(query);
-    QDesktopServices::openUrl(url);
+    if (openUrl) openUrl(url);
 }
 
 bool Account::completeSignIn(const QUrlQuery &callback)
@@ -101,7 +100,7 @@ bool Account::completeSignIn(const QUrlQuery &callback)
 void Account::signOut()
 {
     accessToken.clear();
-    config.setSection("account", {});
+    if (!readOnly) config.setSection("account", {});
     if (changed) changed();
 }
 
@@ -114,6 +113,7 @@ void Account::saveTokens(const QJsonObject &tokens)
 {
     accessToken = tokens.value("access_token").toString();
     accessExpiry = QDateTime::fromSecsSinceEpoch(claims(accessToken).value("exp").toInteger());
+    if (readOnly) return;
     auto account = config.section("account");
     // Refreshing returns no new refresh token or, without an ID token, email.
     if (tokens.contains("refresh_token")) account.insert("refresh_token", tokens.value("refresh_token"));
@@ -161,12 +161,14 @@ void Account::withAccessToken(std::function<void(const QString &token)> use)
     });
 }
 
-void Account::request(const QByteArray &verb, const QString &path, const QJsonDocument &body, Done done, bool authenticated)
+void Account::request(const QByteArray &verb, const QString &path, const QJsonDocument &body, Done done, bool authenticated,
+    const Headers &headers)
 {
-    const auto send = [this, verb, path, body, done](const QString &token) {
-        QNetworkRequest request(QUrl(ApiUrl + path));
+    const auto send = [this, verb, path, body, done, headers](const QString &token) {
+        QNetworkRequest request(QUrl(apiUrl + path));
         request.setTransferTimeout(30000);
         if (!token.isEmpty()) request.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+        for (const auto &[name, value] : headers) request.setRawHeader(name, value);
         if (!body.isNull()) request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         auto *reply = network.sendCustomRequest(request, verb, body.isNull() ? QByteArray() : body.toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [reply, done] {

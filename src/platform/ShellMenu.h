@@ -4,7 +4,7 @@
 #include <QString>
 
 // Explorer's right-click Send to Gwaith submenu for .stl and .3mf files, with one entry per
-// Forward printer. Choosing one launches Forward with ShellMenu::Argument, the printer's ID, and
+// organization printer. Choosing one launches Forward with ShellMenu::Argument, the printer's ID, and
 // the file, and a running Forward takes it over (see main.cpp). Windows only: Forward writes the
 // menu to the user's registry classes, and the installer removes it on uninstall. The other
 // platforms build a stub.

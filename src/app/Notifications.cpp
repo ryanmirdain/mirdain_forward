@@ -3,15 +3,13 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 
-#include <algorithm>
-
-Notifications::Notifications(QSystemTrayIcon &tray)
-    : tray(tray), overlay(tray,
+Notifications::Notifications(QSystemTrayIcon &tray, std::function<bool()> enabled)
+    : tray(tray), enabled(std::move(enabled)), overlay(tray,
           [this](const QString &id) {
-              const auto found = std::find_if(shown.begin(), shown.end(), [&](const Notification &item) { return item.id == id; });
-              if (found != shown.end() && found->activated) found->activated();
+              const auto found = entries.find(id.toULongLong());
+              if (found != entries.end() && found->second.content.activated) found->second.content.activated();
           },
-          [this](const QString &id) { dismiss(id); })
+          [this](const QString &id) { dismiss(id.toULongLong()); })
 {
 }
 
@@ -25,6 +23,7 @@ bool Notifications::showsAsSystemNotification(Reason reason)
     case Reason::PlateSent:
     case Reason::PlateSavedToUsb:
     case Reason::PlateFailed:
+    case Reason::PrintFinished:
     case Reason::GwaithNeedsUser:
     case Reason::GwaithFailed:
         return true;
@@ -37,64 +36,114 @@ bool Notifications::showsAsSystemNotification(Reason reason)
     return false;
 }
 
-void Notifications::post(const Notification &notification)
+std::unique_ptr<Notification> Notifications::open(const Content &content)
 {
-    if (!NotificationOverlay::available()) {
-        if (showsAsSystemNotification(notification.reason) && QSystemTrayIcon::supportsMessages())
-            tray.showMessage(notification.title, notification.body, QSystemTrayIcon::Information);
+    if (!enabled()) return std::unique_ptr<Notification>(new Notification(this, 0));
+    const auto id = nextId++;
+    entries[id] = {content};
+    announce(content);
+    refresh();
+    return std::unique_ptr<Notification>(new Notification(this, id));
+}
+
+// The system's notification on Linux, once for each reason worth one there.
+void Notifications::announce(const Content &content)
+{
+    if (!NotificationOverlay::available() && showsAsSystemNotification(content.reason) && QSystemTrayIcon::supportsMessages())
+        tray.showMessage(content.title, content.body, QSystemTrayIcon::Information);
+}
+
+void Notifications::update(quint64 id, const Content &content)
+{
+    const auto found = entries.find(id);
+    if (found == entries.end() || found->second.released) return;
+    const auto previous = found->second.content.reason;
+    found->second.content = content;
+    if (content.reason != previous) announce(content);
+    refresh();
+}
+
+void Notifications::release(quint64 id, int lingerMs)
+{
+    const auto found = entries.find(id);
+    if (found == entries.end() || found->second.released) return;
+    if (lingerMs == 0) {
+        remove(id);
         return;
     }
-    const auto found = std::find_if(shown.begin(), shown.end(), [&](const Notification &item) { return item.id == notification.id; });
-    if (found == shown.end()) shown.push_back(notification);
-    else *found = notification;
-    // Each post sets the timeout afresh.
-    if (const auto timer = timers.find(notification.id); timer != timers.end()) {
-        timer->second->deleteLater();
-        timers.erase(timer);
+    auto &entry = found->second;
+    entry.released = true;
+    if (lingerMs > 0) {
+        entry.linger = new QTimer(this);
+        entry.linger->setSingleShot(true);
+        connect(entry.linger, &QTimer::timeout, this, [this, id] { remove(id); });
+        entry.linger->start(lingerMs);
     }
-    if (notification.timeout >= 0) {
-        auto *timer = new QTimer(this);
-        timer->setSingleShot(true);
-        const auto id = notification.id;
-        connect(timer, &QTimer::timeout, this, [this, id] { dismiss(id); });
-        timer->start(notification.timeout);
-        timers[id] = timer;
-    }
-    refresh();
 }
 
-void Notifications::remove(const QString &id)
+// The user's ×.
+void Notifications::dismiss(quint64 id)
 {
-    if (const auto timer = timers.find(id); timer != timers.end()) {
-        timer->second->deleteLater();
-        timers.erase(timer);
-    }
-    shown.erase(std::remove_if(shown.begin(), shown.end(), [&](const Notification &item) { return item.id == id; }), shown.end());
-    refresh();
-}
-
-void Notifications::dismiss(const QString &id)
-{
-    const auto found = std::find_if(shown.begin(), shown.end(), [&](const Notification &item) { return item.id == id; });
-    if (found == shown.end()) return;
-    // The handler may post again, so it runs after the notification is gone.
-    const auto dismissed = found->dismissed;
+    const auto found = entries.find(id);
+    if (found == entries.end()) return;
+    // The handler may open another, so it runs after this one is gone.
+    const auto dismissed = found->second.dismissed;
     remove(id);
     if (dismissed) dismissed();
+}
+
+void Notifications::remove(quint64 id)
+{
+    const auto found = entries.find(id);
+    if (found == entries.end()) return;
+    if (found->second.linger) found->second.linger->deleteLater();
+    entries.erase(found);
+    refresh();
 }
 
 void Notifications::setWindowVisible(bool visible)
 {
     if (visible == windowVisible) return;
     windowVisible = visible;
-    if (NotificationOverlay::available()) refresh();
+    refresh();
 }
 
 void Notifications::refresh()
 {
+    if (!NotificationOverlay::available()) return;
     QList<NotificationOverlay::Item> items;
     if (!windowVisible)
-        for (const auto &item : shown)
-            items.append({item.id, item.title, item.body, item.indicator, item.progress, bool(item.activated)});
+        for (const auto &[id, entry] : entries) {
+            const auto &content = entry.content;
+            items.append({QString::number(id), content.title, content.body, content.indicator, content.progress,
+                bool(content.activated)});
+        }
     overlay.show(items);
+}
+
+Notification::~Notification()
+{
+    release();
+}
+
+void Notification::update(const Notifications::Content &content)
+{
+    if (owner && id) owner->update(id, content);
+}
+
+void Notification::release(int lingerMs)
+{
+    if (owner && id) owner->release(id, lingerMs);
+    id = 0;
+}
+
+bool Notification::active() const
+{
+    return owner && id && owner->entries.count(id);
+}
+
+void Notification::onDismissed(std::function<void()> handler)
+{
+    if (!owner || !id) return;
+    if (const auto found = owner->entries.find(id); found != owner->entries.end()) found->second.dismissed = std::move(handler);
 }

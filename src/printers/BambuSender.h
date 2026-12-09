@@ -4,6 +4,7 @@
 #include "printers/BambuFilaments.h"
 #include "printers/BambuFtpsUpload.h"
 #include "printers/BambuMonitor.h"
+#include "printers/BambuProbe.h"
 
 #include <QMqttClient>
 #include <QSslConfiguration>
@@ -16,16 +17,15 @@ class BambuSender : public PrinterSender {
 public:
     QString protocol() const override { return "bambu_lan"; }
     PrinterFile::Format fileFormat() const override { return PrinterFile::Format::Gcode3mf; }
-    bool supportsAutoLevelBed() const override { return true; }
-    std::unique_ptr<PrinterFilaments> createFilamentsQuery(const QJsonObject &connection,
-        const QString &printerModel) const override
-    {
-        return std::make_unique<BambuFilaments>(connection, printerModel);
-    }
     std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
         const QString &printerModel) const override
     {
         return std::make_unique<BambuMonitor>(connection, printerModel);
+    }
+    // MQTT only: the monitor would also open the camera, which P1 and A1 printers serve to one client.
+    std::unique_ptr<PrinterProbe> createProbe(const QJsonObject &connection) const override
+    {
+        return std::make_unique<BambuProbe>(connection);
     }
 
 protected:

@@ -4,7 +4,7 @@
 .forward-setup { text-align: left; }
 .forward-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 0 0 28px; padding: 0; list-style: none; }
 .forward-steps li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; line-height: 1.4; }
-.forward-steps li > span { display: grid; flex: 0 0 25px; place-items: center; height: 25px; border: 1px solid var(--line-strong); border-radius: 50%; }
+.forward-steps li > span { display: grid; flex: none; place-items: center; width: 25px; height: 25px; border: 1px solid var(--line-strong); border-radius: 50%; }
 .forward-steps [aria-current=step] { color: var(--text); }
 .forward-steps [aria-current=step] > span { background: var(--pink); border-color: var(--pink); color: var(--ink); }
 .forward-steps .is-done { color: var(--ice); }
@@ -56,7 +56,6 @@
 .forward-auth-error { color: #f28a78; }
 @media (max-width: 600px) {
   .forward-steps { gap: 8px; }
-  .forward-steps li { flex-direction: column; align-items: flex-start; font-size: 11px; }
   .forward-step-actions .button { width: 100%; }
   .forward-step-actions:has(.forward-verify-error) { flex-wrap: wrap; }
   .forward-step-actions .forward-verify-error { flex-basis: 100%; }

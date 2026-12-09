@@ -75,9 +75,10 @@ static constexpr CGFloat HeaderHeight = 51;
     return self;
 }
 
+// The key window is the one the user works in; it resigns key when Forward isn't the active app.
 - (bool)visible
 {
-    return _window.isVisible && !_window.isMiniaturized && !NSApp.hidden;
+    return _window.isVisible && !_window.isMiniaturized && !NSApp.hidden && _window.isKeyWindow;
 }
 
 - (void)visibilityChanged
@@ -121,9 +122,10 @@ static constexpr CGFloat HeaderHeight = 51;
     [configuration.userContentController addScriptMessageHandlerWithReply:self
         contentWorld:[WKContentWorld pageWorld] name:@"mirdainForward"];
     // Marks the page as Forward's slicer window; the slicer checks it before using the bridge
-    // and insets its header's left side for the traffic lights.
+    // and insets its header's left side for the traffic lights. version: Forward's, which older
+    // Forwards don't set.
     [configuration.userContentController addUserScript:[[WKUserScript alloc]
-        initWithSource:@"window.mirdainForward = { titleBar: 'left' }"
+        initWithSource:@"window.mirdainForward = { titleBar: 'left', version: '" FORWARD_APP_VERSION "' }"
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
 
     _webView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
@@ -375,17 +377,23 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
     [self positionTrafficLights];
     if (NSApp.mainMenu != self.editMenu) _previousMenu = NSApp.mainMenu;
     NSApp.mainMenu = self.editMenu;
+    [self visibilityChanged];
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification
 {
     if (NSApp.mainMenu == _editMenu) NSApp.mainMenu = _previousMenu;
+    [self visibilityChanged];
 }
 
 - (void)windowWillClose:(NSNotification *)notification
 {
     [self windowDidResignKey:notification];
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    // Forward keeps running in the menu bar; it leaves the Dock once no window of its own shows.
+    bool otherWindow = false;
+    for (NSWindow *window in NSApp.windows)
+        if (window != _window && window.visible && (window.styleMask & NSWindowStyleMaskTitled)) otherWindow = true;
+    if (!otherWindow) [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     if (_impl->owner->closed) _impl->owner->closed();
     // The window is still visible until it finishes closing.
     __weak SlicerController *weakSelf = self;

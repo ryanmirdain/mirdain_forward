@@ -1,4 +1,7 @@
 #include "printers/BambuMonitor.h"
+#ifdef FORWARD_RTSP
+#include "printers/RtspCamera.h"
+#endif
 #include "printers/BambuDiscovery.h"
 #include "printers/BambuFilaments.h"
 #include "printers/BambuMqtt.h"
@@ -113,16 +116,33 @@ void BambuMonitor::receive(const QJsonObject &print)
     updatedAt = QDateTime::currentMSecsSinceEpoch();
     if (!cameraChosen && report.contains("gcode_state")) {
         cameraChosen = true;
-        if (report.value("ipcam").toObject().value("rtsp_url").toString().startsWith("rtsp"))
-            cameraError = "This printer's camera streams RTSP, which Forward does not read yet.";
+        // RTSP printers report their stream's URL, or "disable" while LAN Only Liveview is off.
+        const auto ipcam = report.value("ipcam").toObject();
+        rtspUrl = ipcam.value("rtsp_url").toString();
+        if (ipcam.contains("rtsp_url") && !rtspUrl.startsWith("rtsp"))
+            cameraError = "Turn on LAN Only Liveview in the printer's settings to see its camera.";
+#ifndef FORWARD_RTSP
+        else if (!rtspUrl.isEmpty())
+            cameraError = "This printer's camera streams RTSP, which this build of Forward does not read.";
+#endif
         else connectCamera();
     }
 }
 
 void BambuMonitor::connectCamera()
 {
+#ifdef FORWARD_RTSP
+    if (!rtspUrl.isEmpty()) {
+        // Signed in as bblp with the LAN access code; the printer's LAN Only Liveview must be on.
+        QUrl url(rtspUrl);
+        url.setUserName("bblp");
+        url.setPassword(accessCode);
+        if (url.port() == -1) url.setPort(322);
+        camera = std::make_unique<RtspCamera>(url, "Bambu camera", "Turn on LAN Only Liveview in the printer's settings.");
+    } else
+#endif
     camera = std::make_unique<BambuCamera>(host, accessCode);
-    connect(camera.get(), &BambuCamera::failed, this, [this](const QString &message) {
+    connect(camera.get(), &CameraFeed::failed, this, [this](const QString &message) {
         cameraError = message;
         camera.release()->deleteLater();
         wakeBambu(host);
@@ -212,7 +232,11 @@ QJsonObject BambuMonitor::status() const
                 ? QJsonValue(QJsonValue::Null) : QJsonValue(cameraError)}}},
         // The A1 series moves its gantry in Z; the other Bambu printers move the bed.
         {"capabilities", QJsonObject{{"move", true}, {"speed", true},
+#ifdef FORWARD_RTSP
+            {"camera", true},
+#else
             {"camera", !report.value("ipcam").toObject().value("rtsp_url").toString().startsWith("rtsp")},
+#endif
             {"z", printerModel.contains("A1") ? "head" : "bed"}}},
         {"report", report},
     };

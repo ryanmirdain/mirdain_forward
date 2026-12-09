@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(mirdain_forward VERSION 1.6.0 LANGUAGES C CXX)
+project(mirdain_forward VERSION 1.7.0 LANGUAGES C CXX)
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -26,24 +26,16 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network HttpServer WebSockets M
 find_package(OpenSSL 3 REQUIRED)
 qt_standard_project_setup()
 
-qt_add_executable(mirdain_forward MACOSX_BUNDLE
-    src/main.cpp
-    src/app/AppConfig.h src/app/AppConfig.cpp
-    src/app/AppPreferences.h src/app/AppPreferences.cpp
-    src/app/Notifications.h src/app/Notifications.cpp
-    src/app/MirdainDialog.h src/app/MirdainDialog.cpp
-    src/app/Account.h src/app/Account.cpp
-    src/app/LocalAddress.h
-    src/app/SetupServer.h src/app/SetupServer.cpp
+# Printer protocols (sending, monitoring, filaments) and the .mirdain archive reader, without
+# windows or menus, so a headless process can share them with the app.
+qt_add_library(forward_printers STATIC
     src/archive/ZipArchive.h src/archive/ZipArchive.cpp
-    src/platform/StartupRegistration.h
-    src/platform/SupportedBrowser.h
-    src/platform/RemovableDrives.h
-    src/printers/PrinterSettings.h src/printers/PrinterSettings.cpp
     src/printers/PrinterSendJob.h
     src/printers/PrinterSender.h src/printers/PrinterSender.cpp
-    src/printers/PrinterFilaments.h
     src/printers/PrinterMonitor.h
+    src/printers/CameraFeed.h
+    src/printers/PrinterProbe.h src/printers/PrinterProbe.cpp
+    src/printers/PlateFile.h src/printers/PlateFile.cpp
     src/printers/ElegooSender.h src/printers/ElegooSender.cpp
     src/printers/PrusaSender.h src/printers/PrusaSender.cpp
     src/printers/PrusaBgcode.h src/printers/PrusaBgcode.cpp
@@ -52,6 +44,7 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/printers/BambuFtpsUpload.h src/printers/BambuFtpsUpload.cpp
     src/printers/BambuFilaments.h src/printers/BambuFilaments.cpp
     src/printers/BambuMonitor.h src/printers/BambuMonitor.cpp
+    src/printers/BambuProbe.h src/printers/BambuProbe.cpp
     src/printers/BambuCamera.h src/printers/BambuCamera.cpp
     src/printers/MoonrakerMonitor.h src/printers/MoonrakerMonitor.cpp
     src/printers/OctoPrintMonitor.h src/printers/OctoPrintMonitor.cpp
@@ -78,7 +71,52 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/printers/FlashforgeLegacySender.h src/printers/FlashforgeLegacySender.cpp
     src/printers/QidiLegacySender.h src/printers/QidiLegacySender.cpp
     src/printers/RepetierSender.h src/printers/RepetierSender.cpp
+)
+# Bambu X1, H2 and X2 cameras and Prusa Buddy3D cameras stream RTSP, which FFmpeg reads where it's installed.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+endif()
+if(FFMPEG_FOUND)
+    target_sources(forward_printers PRIVATE src/printers/RtspCamera.h src/printers/RtspCamera.cpp)
+    target_compile_definitions(forward_printers PRIVATE FORWARD_RTSP)
+    target_link_libraries(forward_printers PRIVATE PkgConfig::FFMPEG)
+else()
+    message(STATUS "FFmpeg not found: RTSP cameras (Bambu X1, H2, X2 and Prusa Buddy3D) won't show")
+endif()
+target_include_directories(forward_printers PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(forward_printers PUBLIC cxx_std_17)
+# ZipArchive.h includes miniz.h, so miniz is public.
+target_link_libraries(forward_printers PUBLIC Qt6::Network Qt6::WebSockets Qt6::Mqtt Qt6::Concurrent miniz
+    PRIVATE mirdain_bgcode OpenSSL::SSL)
+if(MSVC)
+    target_compile_options(forward_printers PRIVATE /utf-8)
+endif()
+
+# Forward's settings and Mirdain sign-in, without windows, shared by the app and Link (which only
+# reads the settings).
+qt_add_library(forward_account STATIC
+    src/app/AppConfig.h src/app/AppConfig.cpp
+    src/app/Account.h src/app/Account.cpp
+    src/app/LocalAddress.h
+)
+target_include_directories(forward_account PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(forward_account PUBLIC cxx_std_17)
+target_link_libraries(forward_account PUBLIC Qt6::Network)
+
+qt_add_executable(mirdain_forward MACOSX_BUNDLE
+    src/main.cpp
+    src/app/AppPreferences.h src/app/AppPreferences.cpp
+    src/app/Notifications.h src/app/Notifications.cpp
+    src/app/MirdainDialog.h src/app/MirdainDialog.cpp
+    src/app/SetupServer.h src/app/SetupServer.cpp
+    src/platform/StartupRegistration.h
+    src/platform/SupportedBrowser.h
+    src/platform/RemovableDrives.h
+    # The tray menu's printer list, so it stays with the app.
+    src/printers/OrganizationPrinters.h src/printers/OrganizationPrinters.cpp
     src/platform/SlicerWindow.h src/platform/SlicerWindow.cpp
+    src/platform/ForwardWindow.h
     src/platform/ApplicationReopen.h
     src/platform/DragWatcher.h
     src/platform/NotificationOverlay.h
@@ -86,14 +124,9 @@ qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/gwaith/GwaithConversation.h src/gwaith/GwaithConversation.cpp
     src/gwaith/GwaithAutoSlice.h src/gwaith/GwaithAutoSlice.cpp
     src/gwaith/GwaithRuns.h src/gwaith/GwaithRuns.cpp
-    src/mcp/McpHost.h
-    src/mcp/McpServer.h src/mcp/McpServer.cpp
-    src/mcp/McpTools.h src/mcp/McpTools.cpp
-    src/mcp/McpGwaithRun.h src/mcp/McpGwaithRun.cpp
 )
 qt_add_resources(mirdain_forward assets PREFIX "/" FILES
     assets/mirdain-mark.png
-    assets/mcp-icon.png
     assets/fonts/Aileron-Regular.otf
     assets/fonts/Aileron-SemiBold.otf
 )
@@ -122,7 +155,7 @@ set_source_files_properties("${web_output}" PROPERTIES GENERATED TRUE)
 qt_add_resources(mirdain_forward pages PREFIX "/web" BASE "${CMAKE_CURRENT_BINARY_DIR}/web" FILES "${web_output}")
 target_include_directories(mirdain_forward PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(mirdain_forward PRIVATE cxx_std_17)
-target_link_libraries(mirdain_forward PRIVATE Qt6::Widgets Qt6::Network Qt6::HttpServer Qt6::WebSockets Qt6::Mqtt Qt6::Concurrent miniz mirdain_bgcode OpenSSL::SSL)
+target_link_libraries(mirdain_forward PRIVATE forward_printers forward_account Qt6::Widgets Qt6::Network Qt6::HttpServer Qt6::WebSockets Qt6::Mqtt Qt6::Concurrent)
 set_target_properties(mirdain_forward PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
@@ -154,6 +187,27 @@ set(FORWARD_SLICER_URL "https://slicer.mirdainsystems.com/" CACHE STRING "Web sl
 target_compile_definitions(mirdain_forward PRIVATE FORWARD_API_URL="${FORWARD_API_URL}" FORWARD_SLICER_URL="${FORWARD_SLICER_URL}"
     FORWARD_GWAITH_URL="${FORWARD_GWAITH_URL}")
 
+# Mirdain Forward Link: connects Mirdain for the organization's printers on this network, without
+# windows. The app starts it from beside its own executable.
+qt_add_executable(forward_link
+    src/link/main.cpp
+    src/link/LinkService.h src/link/LinkService.cpp
+    src/link/OrganizationSocket.h src/link/OrganizationSocket.cpp
+    src/link/PrinterLink.h src/link/PrinterLink.cpp
+    src/link/MirdainPrinter.h src/link/MirdainPrinter.cpp
+    src/link/StatusReport.h src/link/StatusReport.cpp
+    src/link/StatusChannel.h src/link/StatusChannel.cpp
+    src/link/LinkStatus.h
+)
+target_link_libraries(forward_link PRIVATE forward_printers forward_account Qt6::WebSockets)
+target_compile_definitions(forward_link PRIVATE FORWARD_API_URL="${FORWARD_API_URL}")
+add_dependencies(mirdain_forward forward_link)
+if(APPLE)
+    set_target_properties(forward_link PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Mirdain Forward.app/Contents/MacOS"
+        BUILD_RPATH "@executable_path/../Frameworks")
+endif()
+
 if(APPLE)
     set_target_properties(mirdain_forward PROPERTIES OUTPUT_NAME "Mirdain Forward")
     # TLS and platform plugins must resolve the bundled libraries first.
@@ -164,6 +218,7 @@ if(APPLE)
         src/platform/macos/SupportedBrowser.mm
         src/platform/macos/RemovableDrives.cpp
         src/platform/macos/SlicerWindow.mm
+        src/platform/macos/ForwardWindow.mm
         src/platform/macos/ApplicationReopen.mm
         src/platform/macos/DragWatcher.mm
         src/platform/macos/NotificationOverlay.mm
@@ -174,6 +229,7 @@ if(APPLE)
         src/platform/macos/StartupRegistration.mm
         src/platform/macos/SupportedBrowser.mm
         src/platform/macos/SlicerWindow.mm
+        src/platform/macos/ForwardWindow.mm
         src/platform/macos/ApplicationReopen.mm
         src/platform/macos/DragWatcher.mm
         src/platform/macos/NotificationOverlay.mm
@@ -226,7 +282,11 @@ if(APPLE)
         COMMAND /bin/chmod u+w "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/Frameworks/libbrotlicommon.1.dylib"
         # Intel Homebrew dylibs are unsigned, and macdeployqt won't sign one it didn't deploy.
         COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/Frameworks/libbrotlicommon.1.dylib"
-        COMMAND "${macdeployqt}" "$<TARGET_BUNDLE_DIR:mirdain_forward>" ${deploy_library_paths} -codesign=-
+        # Link sits beside the app's executable and uses the same bundled frameworks.
+        COMMAND "${macdeployqt}" "$<TARGET_BUNDLE_DIR:mirdain_forward>" ${deploy_library_paths}
+            "-executable=$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/forward_link" -codesign=-
+        # macdeployqt seals the bundle before it signs Link; seal it again around the signed Link.
+        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:mirdain_forward>"
         # Finder uses the bundle directory's date to invalidate cached icons.
         COMMAND "${CMAKE_COMMAND}" -E touch "$<TARGET_BUNDLE_DIR:mirdain_forward>"
         COMMENT "Bundling Qt frameworks and plugins"
@@ -248,6 +308,7 @@ elseif(WIN32)
         src/platform/windows/RemovableDrives.cpp
         src/platform/generic/SupportedBrowser.cpp
         src/platform/windows/SlicerWindow.cpp
+        src/platform/windows/ForwardWindow.cpp
         src/platform/windows/ShellMenu.cpp
         src/platform/generic/ApplicationReopen.cpp
         src/platform/generic/DragWatcher.cpp
@@ -274,6 +335,7 @@ else()
         src/platform/generic/RemovableDrives.cpp
         src/platform/generic/SupportedBrowser.cpp
         src/platform/generic/SlicerWindow.cpp
+        src/platform/generic/ForwardWindow.cpp
         src/platform/generic/ApplicationReopen.cpp
         src/platform/generic/DragWatcher.cpp
         src/platform/generic/NotificationOverlay.cpp

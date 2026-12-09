@@ -1,11 +1,7 @@
 #pragma once
 
-#include "printers/PrinterFilaments.h"
-
+#include <QJsonArray>
 #include <QJsonObject>
-#include <QMqttClient>
-#include <QSslConfiguration>
-#include <QTimer>
 
 // Bambu start-command filament fields for one sliced plate.
 struct BambuAmsMapping {
@@ -14,14 +10,14 @@ struct BambuAmsMapping {
     QJsonArray amsMapping2; // [{"ams_id", "slot_id"}] per slice filament; empty without AMS.
 };
 
-// Reads a Bambu printer's loaded spools (AMS units and external spools) over LAN MQTT.
-// The result matches mirdain_printer_client's telemetry.
-class BambuFilaments : public PrinterFilaments {
+// A Bambu printer's loaded spools (AMS units and external spools) from its LAN MQTT reports, in
+// mirdain_server's PrinterFilamentUnit format: [{"id": "0" | null, "ams_type": 1 | null,
+// "filaments": [{"slot_id": "0", "material_id": "GFA00" | null, "color": "#RRGGBB" | null,
+// "extruder": 0 | null}]}], as mirdain_printer_client's telemetry.
+class BambuFilaments {
 public:
     // printerModel is the slicer's printer_model, e.g. "Bambu Lab P1S"; it fills in
     // extruders for firmware that omits AMS info bits.
-    BambuFilaments(const QJsonObject &connection, const QString &printerModel);
-    void start() override;
     static QJsonArray units(const QJsonObject &inventory, const QString &printerModel);
     // Merges a status delta into a previous "ams", "vt_tray", or "vir_slot" report.
     static QJsonValue merge(const QJsonValue &previous, const QJsonValue &update);
@@ -30,19 +26,4 @@ public:
     // colorOverrides maps a filament index ("0") to a #RRGGBB color.
     static BambuAmsMapping resolve(const QByteArray &bindingsJson, const QJsonArray &units,
         const QJsonObject &colorOverrides);
-
-private:
-    QMqttClient mqtt;
-    QTimer timeout;
-    QString serial;
-    QString printerModel;
-    QJsonObject inventory; // Merged "ams", "vt_tray", and "vir_slot" reports.
-    QSslConfiguration tls;
-    int connectAttempts = 0;
-    bool connected = false;
-    bool done = false;
-
-    void connectMqtt();
-    void receive(const QJsonObject &report);
-    void finish(const QString &error = {});
 };

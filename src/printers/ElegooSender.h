@@ -12,7 +12,6 @@
 class ElegooSender : public PrinterSender {
 public:
     QString protocol() const override { return "elegoo_sdcp"; }
-    bool supportsAutoLevelBed() const override { return true; }
     std::unique_ptr<PrinterMonitor> createMonitor(const QJsonObject &connection,
         const QString &) const override
     {

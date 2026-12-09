@@ -153,6 +153,7 @@ protected:
             if (visibilityChanged) visibilityChanged();
         }
         // Popups such as <select> lists are positioned from the parent window.
+        if (event->type() == QEvent::ActivationChange && visibilityChanged) visibilityChanged();
         if (event->type() == QEvent::Move) controller->NotifyParentWindowPositionChanged();
         if (event->type() == QEvent::WindowActivate) controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         if (event->type() == QEvent::WindowStateChange) syncMaximized();
@@ -260,8 +261,8 @@ void SlicerWindow::Impl::configure()
 
     // Marks the page as Forward's slicer window; the slicer checks it before using the bridge,
     // since window.chrome.webview exists in any WebView2 host. titleBar tells the page to draw
-    // caption buttons on the right of its header.
-    webview->AddScriptToExecuteOnDocumentCreated(L"window.mirdainForward = { titleBar: 'right' }", nullptr);
+    // caption buttons on the right of its header. version: Forward's, which older Forwards don't set.
+    webview->AddScriptToExecuteOnDocumentCreated(L"window.mirdainForward = { titleBar: 'right', version: '" FORWARD_APP_VERSION "' }", nullptr);
 
     // The header's CSS app-region: drag areas then drag, snap and double-click like a title bar.
     ComPtr<ICoreWebView2Settings> settings;
@@ -540,7 +541,7 @@ void SlicerWindow::load(const QUrl &target)
 
 bool SlicerWindow::showingSlicer() const { return isSlicerHost(url, impl->current.host()); }
 
-bool SlicerWindow::visible() const { return !impl->window.hidden(); }
+bool SlicerWindow::visible() const { return !impl->window.hidden() && impl->window.isActiveWindow(); }
 
 void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 {

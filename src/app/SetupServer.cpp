@@ -3,8 +3,7 @@
 #include "app/AppConfig.h"
 #include "app/AppPreferences.h"
 #include "app/LocalAddress.h"
-#include "printers/BambuDiscovery.h"
-#include "printers/PrinterSettings.h"
+#include "printers/OrganizationPrinters.h"
 
 #include <QFile>
 #include <QHttpServer>
@@ -64,7 +63,7 @@ static QHttpServerResponse resource(const QString &path, const QByteArray &type)
 }
 
 SetupServer::SetupServer(QHttpServer &server, AppConfig &config, AppPreferences &preferences, Account &account,
-    PrinterSettings &printers, const QUrl &slicerUrl)
+    OrganizationPrinters &printers, const QUrl &slicerUrl)
     : config(config), preferences(preferences), account(account), printers(printers), slicerUrl(slicerUrl)
 {
     // The pages: one HTML file with its script and styles inlined, and the app's fonts.
@@ -85,7 +84,7 @@ SetupServer::SetupServer(QHttpServer &server, AppConfig &config, AppPreferences 
     });
     route(server, "/api/app/preferences", true, [this](const QJsonObject &body, const Respond &respond) {
         this->preferences.save(body.value("launchAtSignIn").toBool(), body.value("notifications").toBool(),
-            body.value("updates").toBool(), body.value("quitOnClose").toBool());
+            body.value("updates").toBool(), body.value("quitOnClose").toBool(), body.value("runLink").toBool(true));
         respond(json(Status::Ok, state()));
     });
     route(server, "/api/app/startup-settings", true, [this](const QJsonObject &, const Respond &respond) {
@@ -134,36 +133,10 @@ SetupServer::SetupServer(QHttpServer &server, AppConfig &config, AppPreferences 
             if (first && onboardingCompleted) onboardingCompleted();
         });
     });
-
-    // Add Printer, as on mirdainsystems.com/forward: the preset catalog, then the new printer.
-    route(server, "/api/app/printer-presets", false, [this](const QJsonObject &, const Respond &respond) {
-        this->account.request("GET", "/api/v1/printer-presets", {}, [respond](int status, const QJsonDocument &body) {
-            respond(status == 200 ? json(Status::Ok, body.array()) : error(Status::BadGateway, apiError(status, body)));
-        }, false);
-    });
-    // Add Printer fills in a Bambu LAN printer's serial number once its address is entered.
-    route(server, "/api/app/bambu-serial", true, [this](const QJsonObject &body, const Respond &respond) {
-        findBambuSerial(body.value("host").toString().trimmed(), this, [respond](const QString &serial) {
-            respond(serial.isEmpty() ? error(Status::NotFound, "No Bambu Lab printer answered at that address.")
-                : json(Status::Ok, QJsonObject{{"serial", serial}}));
-        });
-    });
-    route(server, "/api/app/printers", true, [this](const QJsonObject &body, const Respond &respond) {
-        const auto organization = this->account.organization();
-        if (organization.isEmpty()) {
-            respond(error(Status::Conflict, "Choose an organization before adding a printer."));
-            return;
-        }
-        const auto path = QString("/api/v1/client/organizations/%1/slicer-printers").arg(organization.value("id").toInteger());
-        this->account.request("POST", path, QJsonDocument(body), [this, organization, respond](int status, const QJsonDocument &saved) {
-            if (status != 201) {
-                respond(error(Status::BadGateway, apiError(status, saved)));
-                return;
-            }
-            const QJsonObject printer{{"id", saved.object().value("id")}, {"name", saved.object().value("name")}};
-            // The printer is saved either way; a failed refresh leaves the menu until the next one.
-            switchOrganization(organization, [respond, printer](const QString &) { respond(json(Status::Created, printer)); });
-        });
+    // Setup ends here: Forward closes its window and opens the slicer, on its Add Printer tab with addPrinter.
+    route(server, "/api/app/open-slicer", true, [this](const QJsonObject &body, const Respond &respond) {
+        respond(QHttpServerResponse(Status::NoContent));
+        if (openSlicer) openSlicer(body.value("addPrinter").toBool());
     });
 }
 
@@ -174,7 +147,7 @@ bool SetupServer::onboardingComplete() const
 
 void SetupServer::switchOrganization(const QJsonObject &organization, std::function<void(const QString &error)> done)
 {
-    const auto path = QString("/api/v1/client/organizations/%1/slicer-printers").arg(organization.value("id").toInteger());
+    const auto path = QString("/api/v1/client/organizations/%1/printers").arg(organization.value("id").toInteger());
     account.request("GET", path, {}, [this, organization, done](int status, const QJsonDocument &body) {
         if (status != 200) {
             done(apiError(status, body));
@@ -189,6 +162,46 @@ void SetupServer::switchOrganization(const QJsonObject &organization, std::funct
         }
         if (organizationChanged) organizationChanged();
         done({});
+    });
+}
+
+void SetupServer::reloadOrganization(std::function<void(const QString &error)> done)
+{
+    account.request("GET", "/api/v1/client/home", {}, [this, done](int status, const QJsonDocument &body) {
+        if (status != 200) {
+            done(apiError(status, body));
+            return;
+        }
+        const auto saved = account.organization().value("id").toInteger();
+        const auto selected = body.object().value("selected_organization_id").toInteger();
+        QJsonObject chosen;
+        for (const auto &value : body.object().value("memberships").toArray()) {
+            const auto membership = value.toObject();
+            // As on the organization page: guests cannot add printers.
+            if (!membership.value("accepted").toBool() || membership.value("role").toString() == "guest") continue;
+            const QJsonObject organization{{"id", membership.value("id")}, {"name", membership.value("name")}};
+            const auto id = membership.value("id").toInteger();
+            if (id == saved) { chosen = organization; break; }
+            if (chosen.isEmpty() || id == selected) chosen = organization;
+        }
+        if (chosen.isEmpty()) {
+            done("This account doesn’t belong to an organization Forward can use.");
+            return;
+        }
+        switchOrganization(chosen, done);
+    });
+}
+
+void SetupServer::reloadPrinters()
+{
+    const auto organization = account.organization().value("id").toInteger();
+    if (organization <= 0) return;
+    const auto path = QString("/api/v1/client/organizations/%1/printers").arg(organization);
+    account.request("GET", path, {}, [this, organization](int status, const QJsonDocument &body) {
+        // A switch to another organization meanwhile loads its own printers.
+        if (status != 200 || account.organization().value("id").toInteger() != organization) return;
+        printers.replaceWithOrganization(body.array());
+        if (printersChanged) printersChanged();
     });
 }
 

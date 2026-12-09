@@ -1,5 +1,6 @@
 #pragma once
 
+#include "printers/CameraFeed.h"
 #include "printers/PrinterMonitor.h"
 
 #include <QNetworkAccessManager>
@@ -8,8 +9,11 @@
 #include <QUrl>
 
 #include <functional>
+#include <memory>
 
-// Polls PrusaLink's v1 status, the current job's file, and the default camera's snapshot.
+// Polls PrusaLink's v1 status, the current job's file, and the default camera's snapshot. A
+// connection with camera_ip reads that camera's RTSP stream instead, such as a Buddy3D's
+// rtsp://<camera_ip>/live, since Buddy3D cameras pair with Prusa Connect rather than PrusaLink.
 // PrusaLink has no G-code, jog, or speed endpoint, so control() takes only pause, resume, and stop.
 class PrusaMonitor : public PrinterMonitor {
 public:
@@ -37,6 +41,9 @@ private:
     qint64 frameAt = 0;
     bool cameraConnected = false;
     QString cameraError;
+    QUrl cameraUrl; // The RTSP camera from camera_ip; empty to use PrusaLink's snapshots.
+    QString cameraName;
+    std::unique_ptr<CameraFeed> camera;
 
     QNetworkRequest request(const QString &path) const;
     void get(const QString &path, std::function<void(const QByteArray &)> next);
@@ -44,4 +51,5 @@ private:
     void received(const QJsonObject &status);
     void fail(const QString &message);
     void fetchSnapshot();
+    void connectCamera();
 };

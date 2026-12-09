@@ -11,7 +11,6 @@ class QNetworkReply;
 class FlashforgeSender : public PrinterSender {
 public:
     QString protocol() const override { return "flashforge_lan"; }
-    bool supportsAutoLevelBed() const override { return true; }
 
 protected:
     int defaultPort() const override { return 8898; }

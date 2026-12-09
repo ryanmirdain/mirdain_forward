@@ -2,10 +2,11 @@
 
 #include "gwaith/GwaithConversation.h"
 
-// One drop of models on a printer, sliced by Gwaith in the background: attaches the models to a
-// new Gwaith conversation, asks Gwaith to slice them for the printer, and follows its answer
-// (GwaithConversation). From the answer it captures the slicing session Gwaith
-// creates, so the session and its chat can open in the slicer.
+// One drop of models on a printer, sliced and printed by Gwaith in the background: attaches the
+// models to a new Gwaith conversation, asks Gwaith to slice them for the printer, save the part and
+// queue it on that printer, and follows its answer (GwaithConversation). From the answer it
+// captures the slicing session Gwaith creates, so the session and its chat can open in the
+// slicer, and whether Gwaith queued the print.
 class GwaithAutoSlice : public GwaithConversation {
     Q_OBJECT
 
@@ -20,13 +21,11 @@ public:
     QString title() const override;
     // What Gwaith is doing, or the outcome.
     QString status() const override;
-    // The slicing session Gwaith is working in; empty until it has created one, and again once
-    // Gwaith disconnects from it.
+    // The slicing session Gwaith created; empty until it has one. It stays open after Gwaith
+    // disconnects from it to queue the print, so the user can review it in the slicer.
     QString sessionId() const override { return session; }
-    // Gwaith ended its session (disconnected from it), so there is none to open.
-    bool sessionEnded() const { return ended; }
-    // The printer the models were dropped on; id is empty when none was chosen.
-    const Printer &target() const { return printer; }
+    // Gwaith queued a print (server_add_task) in its answer.
+    bool queued() const { return toolsCalled().contains("server_add_task"); }
 
 protected:
     QString content(const QList<Attachment> &attachments) const override;
@@ -36,5 +35,4 @@ private:
     Printer printer;
     QString notes;
     QString session;
-    bool ended = false;
 };

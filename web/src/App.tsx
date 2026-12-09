@@ -1,27 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { AddPrinter } from './AddPrinter'
 import { SelectPicker } from './components/SelectPicker'
-import { closeWindow, TitleBar } from './components/TitleBar'
-import { chooseOrganization, loadOrganizations, loadState, openStartupSettings, savePreferences, signOut, slicerDestination, startSignIn, type AppState, type Membership } from './lib/forward'
+import { chooseOrganization, loadOrganizations, loadState, openStartupSettings, openSlicer, savePreferences, signOut, startSignIn, type AppState, type Membership } from './lib/forward'
 import { stepTransition } from './lib/step-transition'
 
-// Forward opens #/add-printer, #/organization and #/preferences from its menu bar; anything
-// else is onboarding.
-type Route = 'onboarding' | 'add-printer' | 'organization' | 'preferences'
-type Step = 'preferences' | 'sign-in' | 'organization' | 'printer' | 'connection' | 'ready' | 'saved'
-const labels: Partial<Record<Step, string>> = {
-  preferences: 'Preferences', 'sign-in': 'Sign in', organization: 'Organization', printer: 'Your printer', connection: 'Connection',
-}
-// The steps each route counts in its progress; Ready and the saved printer sit after them.
+// Forward opens #/organization and #/preferences from its menu bar; anything else is onboarding,
+// which only signs Forward in and chooses its organization. Printers are added in the web slicer:
+// onboarding ends on Setup complete, which opens the slicer on its Add Printer tab or just opens it.
+type Route = 'onboarding' | 'organization' | 'preferences'
+type Step = 'preferences' | 'sign-in' | 'organization' | 'ready'
+const labels: Partial<Record<Step, string>> = { preferences: 'Preferences', 'sign-in': 'Sign in', organization: 'Organization' }
+// The steps each route counts in its progress; Ready sits after them.
 const routeSteps: Record<Route, Step[]> = {
-  onboarding: ['preferences', 'sign-in', 'organization', 'printer', 'connection'],
-  'add-printer': ['printer', 'connection'],
+  onboarding: ['preferences', 'sign-in', 'organization'],
   organization: [],
   preferences: [],
 }
 
 function currentRoute(): Route {
-  const routes: Record<string, Route> = { '#/add-printer': 'add-printer', '#/organization': 'organization', '#/preferences': 'preferences' }
+  const routes: Record<string, Route> = { '#/organization': 'organization', '#/preferences': 'preferences' }
   return routes[location.hash] ?? 'onboarding'
 }
 
@@ -31,7 +27,7 @@ function nextStep(state: AppState, route: Route): Step {
   if (route === 'onboarding' && !state.preferences.saved) return 'preferences'
   if (!state.signedIn) return 'sign-in'
   if (!state.organization || route === 'organization') return 'organization'
-  return 'printer'
+  return 'ready'
 }
 
 // The first of the two progress bubbles shown: the previous step and the current one, or the
@@ -46,7 +42,8 @@ function Progress({ route, step }: { route: Route; step: Step | undefined }) {
   const steps = routeSteps[route]
   const start = progressStart(route, step)
   const index = step ? steps.indexOf(step) : -1
-  // The slot stays when empty, so the step below keeps its place.
+  // The slot stays when empty, so the step below keeps its place; routes without steps have none.
+  if (!steps.length) return null
   return <div className="onboarding-progress-slot">
     {start >= 0 && <ol className="forward-steps onboarding-progress">
       {steps.slice(start, start + 2).map((item, offset) => {
@@ -85,9 +82,6 @@ export function App() {
   const [state, setState] = useState<AppState>()
   const [route, setRoute] = useState(currentRoute)
   const [step, setStep] = useState<Step>()
-  const [saved, setSaved] = useState<{ id: string; name: string }>()
-  // Starts a fresh Add Printer form for "Add another printer".
-  const [form, setForm] = useState(0)
   const [error, setError] = useState('')
   const column = useRef<HTMLDivElement>(null)
   useGlide(column)
@@ -107,27 +101,19 @@ export function App() {
     const changed = () => {
       const next = currentRoute()
       // Forward reuses this page when its menu opens another route.
-      loadState().then(loaded => go('forward', nextStep(loaded, next), next, () => { setState(loaded); setForm(value => value + 1) }))
+      loadState().then(loaded => go('forward', nextStep(loaded, next), next, () => setState(loaded)))
     }
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
   }, [])
 
   function advance(updated: AppState, after: Step) {
-    const next = after === 'organization' ? route === 'organization' ? 'ready' : 'printer' : nextStep(updated, route)
-    go('forward', next, route, () => setState(updated))
+    go('forward', after === 'organization' ? 'ready' : nextStep(updated, route), route, () => setState(updated))
   }
 
   let content: ReactNode
   if (error) content = <div className="forward-setup-error" role="alert"><p>{error}</p></div>
   else if (!state || !step) content = <p role="status" className="onboarding-loading">Loading…</p>
-  else if (step === 'printer' || step === 'connection') content = <AddPrinter key={form} state={state} step={step === 'printer' ? 0 : 1}
-    onStep={(next, direction) => go(direction, next ? 'connection' : 'printer')}
-    onBack={route === 'onboarding' ? () => go('back', 'organization') : undefined}
-    onSkip={route === 'onboarding' ? () => go('forward', 'ready') : undefined}
-    onSaved={printer => go('forward', 'saved', route, () => setSaved(printer))} />
-  else if (step === 'saved') content = <SavedStep state={state} printer={saved!}
-    onAddAnother={() => go('forward', 'printer', route, () => setForm(value => value + 1))} />
   else {
     const steps = routeSteps[route]
     const index = steps.indexOf(step)
@@ -137,14 +123,13 @@ export function App() {
           onDone={updated => route === 'preferences' ? setState(updated) : advance(updated, 'preferences')} />}
         {step === 'sign-in' && <SignInStep state={state} onState={setState} onDone={updated => advance(updated, 'sign-in')} />}
         {step === 'organization' && <OrganizationStep state={state} onDone={updated => advance(updated, 'organization')} />}
-        {step === 'ready' && <ReadyStep state={state} />}
+        {step === 'ready' && <ReadyStep state={state} onboarding={route === 'onboarding'} />}
         {index > 0 && <button className="forward-back" onClick={() => go('back', steps[index - 1])}>← Back</button>}
-        {step === 'ready' && <button className="forward-back" onClick={() => go('back', route === 'organization' ? 'organization' : 'printer')}>← Back</button>}
+        {step === 'ready' && <button className="forward-back" onClick={() => go('back', 'organization')}>← Back</button>}
       </div>
     </section>
   }
   return <>
-    <TitleBar />
     <main className="onboarding-main"><div className="onboarding-column" ref={column}>
       <Progress route={route} step={step} />
       <div className="onboarding-step">{content}</div>
@@ -181,6 +166,7 @@ function PreferencesStep({ state, standalone, onDone }: { state: AppState; stand
   const [notify, setNotify] = useState(preferences.saved ? preferences.notifications : true)
   const [updates, setUpdates] = useState(preferences.saved ? preferences.updates : preferences.updatesAvailable)
   const [quitOnClose, setQuitOnClose] = useState(preferences.quitOnClose)
+  const [runLink, setRunLink] = useState(preferences.runLink)
   const [saved, setSaved] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -188,7 +174,7 @@ function PreferencesStep({ state, standalone, onDone }: { state: AppState; stand
   async function save() {
     setPending(true); setError(''); setSaved(false)
     try {
-      const updated = await savePreferences({ launchAtSignIn: launch, notifications: notify, updates, quitOnClose })
+      const updated = await savePreferences({ launchAtSignIn: launch, notifications: notify, updates, quitOnClose, runLink })
       // macOS asks the user to approve login items in System Settings before they run.
       if (updated.preferences.launchNeedsApproval && !needsApproval) { setNeedsApproval(true); return }
       setSaved(standalone)
@@ -198,9 +184,6 @@ function PreferencesStep({ state, standalone, onDone }: { state: AppState; stand
   }
   return <form onSubmit={event => { event.preventDefault(); void save() }}>
     <div className="forward-heading"><h2 ref={heading} tabIndex={-1}>{standalone ? 'Preferences.' : 'Welcome to Forward.'}</h2>
-      {standalone && closeWindow && <button type="button" className="onboarding-close" aria-label="Close preferences" onClick={closeWindow}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" /></svg>
-      </button>}
     </div>
     {!standalone && <p>Forward is Mirdain’s slicer for this computer. It sends your sliced plates straight to printers on your network.</p>}
     <div className="onboarding-toggles">
@@ -208,12 +191,14 @@ function PreferencesStep({ state, standalone, onDone }: { state: AppState; stand
         description={preferences.launchSupported ? 'Keep Forward running so the slicer can always reach your printers.' : 'Automatic startup requires macOS 13 or later, or Windows.'}>
         {needsApproval && <p className="onboarding-note">Approve Mirdain Forward in Login Items so it can start automatically. <button type="button" className="forward-retry" onClick={() => void openStartupSettings()}>Open Login Items</button></p>}
       </Toggle>
-      <Toggle id="notifications" label="Plate notifications" checked={notify} onChange={setNotify}
-        description="Notify me when a plate is received or saved to USB." />
+      <Toggle id="notifications" label="Notifications" checked={notify} onChange={setNotify}
+        description="Show Forward’s notifications: prints on printers connected here, Gwaith runs, and saves to USB." />
+      {standalone && <Toggle id="link" label="Connect printers to Mirdain" checked={runLink} onChange={setRunLink}
+        description="Run Mirdain Forward Link in the background so your organization’s printers on this network take prints and commands from Mirdain." />}
       <Toggle id="updates" label="Automatically check for updates" checked={updates} disabled={!preferences.updatesAvailable} onChange={setUpdates}
         description={preferences.updatesAvailable ? 'Check for new versions in the background. You choose when to install.' : 'Updates are unavailable in this build or installation.'} />
-      <Toggle id="quit-on-close" label="Quit when the window closes" checked={quitOnClose} onChange={setQuitOnClose}
-        description="Close Forward completely along with its window. The web slicer in your browser can’t send to printers while Forward is closed." />
+      {standalone && <Toggle id="quit-on-close" label="Quit when the window closes" checked={quitOnClose} onChange={setQuitOnClose}
+        description="Close Forward completely along with its window. The web slicer in your browser can’t send to printers while Forward is closed." />}
     </div>
     {error && <div className="forward-setup-error" role="alert"><p>{error}</p></div>}
     <div className="forward-step-actions">
@@ -311,30 +296,25 @@ function OrganizationStep({ state, onDone }: { state: AppState; onDone: (state: 
   </form>
 }
 
-function ReadyStep({ state }: { state: AppState }) {
+// The end of onboarding, and of choosing another organization from the menu bar: Forward closes
+// this window and opens the slicer, for the organization just chosen, in its own.
+function ReadyStep({ state, onboarding }: { state: AppState; onboarding: boolean }) {
   const heading = useFocusedHeading()
-  const organization = state.organization!
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  async function open(addPrinter: boolean) {
+    setPending(true); setError('')
+    try { await openSlicer(addPrinter) }
+    catch (value) { setError((value as Error).message) }
+    finally { setPending(false) }
+  }
   return <div className="onboarding-ready">
-    <div className="forward-heading"><h2 ref={heading} tabIndex={-1}>Forward is ready.</h2></div>
-    <p>Forward is registered with <strong>{organization.name}</strong>. {state.printers
-      ? `${state.printers} ${state.printers === 1 ? 'printer is' : 'printers are'} in the menu bar.`
-      : 'Add a printer any time from Add Printer… in the menu bar.'}</p>
-    <div className="onboarding-choices">
-      <a className="button" href={slicerDestination(state.slicerUrl, organization.id)}>Open the slicer<span aria-hidden="true">→</span></a>
+    <div className="forward-heading"><h2 ref={heading} tabIndex={-1}>{onboarding ? 'Setup complete.' : 'Organization changed.'}</h2></div>
+    <p>Forward is signed in to <strong>{state.organization!.name}</strong>. Add a printer on this network so Mirdain can send it prints, or go straight to the slicer.</p>
+    {error && <div className="forward-setup-error" role="alert"><p>{error}</p></div>}
+    <div className="forward-step-actions">
+      <button type="button" className="button button-secondary" disabled={pending} onClick={() => void open(false)}>Continue</button>
+      <button type="button" className="button" disabled={pending} onClick={() => void open(true)}>Add a printer<span aria-hidden="true">→</span></button>
     </div>
   </div>
-}
-
-function SavedStep({ state, printer, onAddAnother }: { state: AppState; printer: { id: string; name: string }; onAddAnother: () => void }) {
-  const heading = useFocusedHeading()
-  const organization = state.organization!
-  return <section className="forward-setup forward-complete" aria-labelledby="forward-complete-title">
-    <h2 ref={heading} tabIndex={-1} id="forward-complete-title">You’re all set.</h2>
-    <p><strong>{printer.name}</strong> is saved to {organization.name} and listed in Forward’s menu bar.</p>
-    <p>In the slicer, prepare your part, slice it, and choose <strong>Send and print</strong>.</p>
-    <div className="onboarding-choices">
-      <a className="button" href={slicerDestination(state.slicerUrl, organization.id, printer.id)}>Open the slicer<span aria-hidden="true">→</span></a>
-      <button className="button button-secondary" onClick={onAddAnother}>Add another printer</button>
-    </div>
-  </section>
 }

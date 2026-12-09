@@ -24,6 +24,20 @@
 PrinterSender::PrinterSender() = default;
 PrinterSender::~PrinterSender() = default;
 
+bool PrinterSender::jobMatches(const QJsonObject &job, const QString &token) const
+{
+    return !token.isEmpty() && (job.value("file").toString().contains(token, Qt::CaseInsensitive)
+        || job.value("name").toString().contains(token, Qt::CaseInsensitive));
+}
+
+std::unique_ptr<PrinterProbe> PrinterSender::createProbe(const QJsonObject &connection) const
+{
+    const auto url = PrinterSendJob::connectionUrl(connection, "tcp", defaultPort());
+    if (auto monitor = createMonitor(connection, {}))
+        return std::make_unique<MonitorProbe>(url.host(), url.port(), std::move(monitor));
+    return std::make_unique<ReachabilityProbe>(url.host(), url.port());
+}
+
 std::unique_ptr<PrinterSender> PrinterSender::create(const QString &protocol)
 {
     if (protocol == "elegoo_sdcp")
@@ -61,29 +75,6 @@ std::unique_ptr<PrinterSender> PrinterSender::create(const QString &protocol)
     if (protocol == "repetier")
         return std::make_unique<RepetierSender>();
     throw std::runtime_error(("Unsupported printer protocol: " + protocol).toStdString());
-}
-
-void PrinterSender::loadJson(const QJsonObject &json)
-{
-    printerId = json.value("custom_printer_id").toString();
-    customName = json.value("custom_printer_name").toString();
-    printerName = json.value("name").toString();
-    autoLevelBed = json.value("settings").toObject().value("auto_level_bed").toBool(true);
-}
-
-QJsonObject PrinterSender::toJson() const
-{
-    return {{"custom_printer_id", printerId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(printerId)},
-        {"custom_printer_name", customName.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(customName)},
-        {"name", printerName}, {"protocol", protocol()},
-        {"settings", QJsonObject{{"auto_level_bed", autoLevelBed}}}};
-}
-
-void PrinterSender::setIdentity(const QString &id, const QString &name, const QString &fallbackName)
-{
-    printerId = id;
-    customName = name;
-    printerName = name.isEmpty() ? fallbackName : name;
 }
 
 QString PrinterSender::connectionKey(const QJsonObject &connection) const

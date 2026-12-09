@@ -22,7 +22,7 @@
 //   fans           {name: value}, as the printer reports them
 //   errors         {print_error, hms}: Bambu's codes; other printers put their error message in
 //                  print_error (string or code) and leave hms null
-//   filaments      mirdain_server's PrinterFilamentUnit list (see PrinterFilaments.h); [] when
+//   filaments      mirdain_server's PrinterFilamentUnit list (see BambuFilaments.h); [] when
 //                  the printer doesn't report loaded spools
 //   camera         {connected, image ("data:image/jpeg;base64,…" or null), captured_at, error}
 //   capabilities   {move, speed, camera: bool, z: "bed" | "head"}: what control() takes and

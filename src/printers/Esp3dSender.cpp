@@ -42,7 +42,8 @@ void Esp3dSendJob::send(PrinterFile input)
 {
     file = std::move(input);
     // ESP3D and Marlin's SD support need 8.3 names; longer names can crash the firmware.
-    file.filename = "MF" + QUuid::createUuid().toString(QUuid::Id128).left(6).toUpper() + ".GCO";
+    // 8.3 names: a Mirdain task's token, or a random one, takes the whole name.
+    file.filename = "MF" + (file.jobToken.isEmpty() ? QUuid::createUuid().toString(QUuid::Id128).left(6) : file.jobToken).toUpper() + ".GCO";
     report(SendStage::Connecting, "Checking printer through ESP3D…");
     // Marlin answers M27 with "SD printing byte …" or "Not SD printing"; ESP3D versions that do not
     // relay the reply return neither, and the check is then skipped.

@@ -13,9 +13,9 @@
 #include <functional>
 #include <memory>
 
-// Forward's window: the platform webview showing the web slicer, or Forward's own pages
-// (onboarding, Add Printer), and exposing Forward's send/usb handlers to the slicer. The
-// generic build opens pages in a browser instead.
+// The slicer window: the platform webview showing the web slicer and exposing Forward's send/usb
+// handlers to it. Forward's own pages show in ForwardWindow. The generic build opens the slicer
+// in a browser instead.
 class SlicerWindow {
 public:
     using Reply = std::function<void(int status, const QJsonObject &body)>;
@@ -27,7 +27,7 @@ public:
     void show();
     // Shows the window with the slicer, loading it when another page is showing.
     void showSlicer();
-    // Shows the window with url, one of Forward's own pages.
+    // Shows the window with url, a slicer page.
     void showPage(const QUrl &url);
     // Changes the slicer page, such as for another organization, and reloads the slicer if it
     // is showing.
@@ -63,10 +63,12 @@ public:
     // Called when the user closes the window (its close button, the page's caption button, or
     // Close Window). Forward keeps running unless this quits it. The generic build has no window.
     std::function<void()> closed;
-    // Whether the window is on screen: shown and not minimized (nor, on macOS, hidden with the
-    // app). The generic build has no window, so never.
+    // Whether the user is in the window: shown, not minimized (nor, on macOS, hidden with the
+    // app), and the active window, so not merely open behind another app. The generic build has
+    // no window, so never.
     bool visible() const;
-    // Called after the window is shown, closed, minimized or restored, so visible() may differ.
+    // Called after the window is shown, closed, minimized, restored, activated or deactivated,
+    // so visible() may differ.
     std::function<void()> visibilityChanged;
 
     struct Impl;

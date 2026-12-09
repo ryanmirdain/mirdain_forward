@@ -12,12 +12,17 @@ AppPreferences::AppPreferences(AppConfig &config, AppUpdater &updater, QMenu &me
 
 bool AppPreferences::notificationsEnabled() const
 {
-    return config.section("preferences").value("notifications_enabled").toBool();
+    return config.section("preferences").value("notifications_enabled").toBool(true);
 }
 
 bool AppPreferences::quitOnWindowClose() const
 {
     return config.section("preferences").value("quit_on_window_close").toBool();
+}
+
+bool AppPreferences::linkEnabled() const
+{
+    return config.section("preferences").value("run_link").toBool(true);
 }
 
 QJsonObject AppPreferences::toJson() const
@@ -31,10 +36,10 @@ QJsonObject AppPreferences::toJson() const
         {"notifications", notificationsEnabled()},
         // The native updater stores this setting itself.
         {"updates", updater.automaticChecksEnabled()}, {"updatesAvailable", updater.available()},
-        {"quitOnClose", quitOnWindowClose()}};
+        {"quitOnClose", quitOnWindowClose()}, {"runLink", linkEnabled()}};
 }
 
-void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool quitOnClose)
+void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool quitOnClose, bool runLink)
 {
     const auto status = startup.status();
     const bool registered = status == StartupRegistration::Status::Enabled || status == StartupRegistration::Status::RequiresApproval;
@@ -43,6 +48,9 @@ void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool q
     preferences.insert("launch_at_sign_in", launchAtSignIn);
     preferences.insert("notifications_enabled", notify);
     preferences.insert("quit_on_window_close", quitOnClose);
+    const auto linkWas = linkEnabled();
+    preferences.insert("run_link", runLink);
     config.setSection("preferences", preferences);
+    if (runLink != linkWas && linkChanged) linkChanged();
     if (updater.available()) updater.setAutomaticChecksEnabled(updates);
 }

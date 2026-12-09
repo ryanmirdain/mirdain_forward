@@ -14,11 +14,15 @@ class QNetworkAccessManager;
 
 // Forward's own Mirdain session: Cognito sign-in in the default browser (authorization code
 // with PKCE, redirected to Forward's /callback), the refresh token in the app config, and
-// authenticated calls to the Mirdain API. Also remembers the organization Forward is
-// registered with.
+// authenticated calls to the Mirdain API at apiUrl. Also remembers the organization Forward is
+// registered with. A read-only account (Mirdain Forward Link, beside the app) uses the app's
+// sign-in without ever writing the config: refreshed tokens stay in memory, and a rejected
+// refresh token signs it out without clearing the app's sign-in.
 class Account : public QObject {
 public:
-    Account(AppConfig &config, QNetworkAccessManager &network);
+    Account(AppConfig &config, QNetworkAccessManager &network, const QString &apiUrl, bool readOnly = false);
+    // Opens beginSignIn's page; the app sets it to open the default browser.
+    std::function<void(const QUrl &url)> openUrl;
 
     bool signedIn() const;
     QString email() const;
@@ -44,11 +48,15 @@ public:
     // Calls the Mirdain API at path (e.g. /api/v1/client/home). status is 0 when the API is
     // unreachable and 401 when Forward is signed out.
     using Done = std::function<void(int status, const QJsonDocument &body)>;
-    void request(const QByteArray &verb, const QString &path, const QJsonDocument &body, Done done, bool authenticated = true);
+    using Headers = QList<std::pair<QByteArray, QByteArray>>;
+    void request(const QByteArray &verb, const QString &path, const QJsonDocument &body, Done done, bool authenticated = true,
+        const Headers &headers = {});
 
 private:
     AppConfig &config;
     QNetworkAccessManager &network;
+    QString apiUrl;
+    bool readOnly;
     // Code verifiers of this session's sign-ins, by state. Opening the page again starts
     // another sign-in, and either tab may be the one that completes.
     std::map<QString, QByteArray> pendingSignIns;

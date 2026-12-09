@@ -320,10 +320,6 @@ void GwaithConversation::readMessage(const QJsonObject &message)
             else if (kind == "reasoning") {
                 if (const auto heading = reasoningHeading(part); !heading.isEmpty()) latest = heading;
             } else if (kind == "text" && !part.value("text").toString().trimmed().isEmpty()) latest = "Writing a reply";
-            // Gwaith attaches what it exports, such as a sliced plate archive, once uploaded.
-            if (kind == "file" && part.value("state").toString() == "ready"
-                && part.value("name").toString().endsWith(".mirdain", Qt::CaseInsensitive))
-                archive = {part.value("file_id").toString(), part.value("name").toString()};
             // Gwaith sends a message again as it grows; count each call once.
             if (kind == "tool_call" && toolCalls.emplace(part.value("call_id").toString(), part.value("name").toString()).second)
                 calledTools.append(part.value("name").toString());
@@ -367,32 +363,6 @@ void GwaithConversation::catchUp()
             const auto status = last.value("status").toString();
             if (last.isEmpty() || status == "running") return;
             finish(status == "completed" ? Phase::Done : Phase::Failed);
-        });
-    });
-}
-
-void GwaithConversation::archiveDownload(std::function<void(const QString &url, const QString &error)> done)
-{
-    if (archive.id.isEmpty()) {
-        done({}, "Gwaith attached no .mirdain.");
-        return;
-    }
-    account.session([this, done](const QString &token, qint64) {
-        if (token.isEmpty()) {
-            done({}, "Sign in to Mirdain Forward to download Gwaith’s plate.");
-            return;
-        }
-        QNetworkRequest request{QUrl(QString("%1/api/v1/organizations/%2/conversations/%3/files/%4/download")
-            .arg(GwaithUrl).arg(organizationId).arg(conversation, archive.id))};
-        request.setRawHeader("Authorization", "Bearer " + token.toUtf8());
-        auto *reply = network.get(request);
-        connect(reply, &QNetworkReply::finished, this, [reply, done] {
-            reply->deleteLater();
-            if (reply->error() != QNetworkReply::NoError) {
-                done({}, "Couldn’t download Gwaith’s plate: " + reply->errorString());
-                return;
-            }
-            done(QJsonDocument::fromJson(reply->readAll()).object().value("download_url").toString(), {});
         });
     });
 }

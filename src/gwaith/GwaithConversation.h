@@ -18,7 +18,7 @@ class QWebSocket;
 // fresh token and catching up from the conversation's history if the socket drops.
 //
 // Subclasses give the message (content) and read what Gwaith answers (read); this class keeps the
-// tools Gwaith called and the last .mirdain it attached. Uses Forward's Gwaith service
+// tools Gwaith called. Uses Forward's Gwaith service
 // (FORWARD_GWAITH_URL).
 //
 // Every live instance is in all(), which Forward's Conversations menu lists.
@@ -59,11 +59,6 @@ public:
     const QStringList &files() const { return paths; }
     // The tools Gwaith called in its answer, in order.
     const QStringList &toolsCalled() const { return calledTools; }
-    // The last sliced plate archive (.mirdain) Gwaith attached in its answer, if any.
-    QString archiveName() const { return archive.name; }
-    bool hasArchive() const { return !archive.id.isEmpty(); }
-    // A download link for that archive, or an error.
-    void archiveDownload(std::function<void(const QString &url, const QString &error)> done);
 
 signals:
     void changed();
@@ -75,8 +70,8 @@ protected:
     virtual void connecting() {}
     // Runs once Gwaith has the message.
     virtual void requestAccepted() {}
-    // Each message of Gwaith's answer, as it arrives and again when catching up. Tool calls and the
-    // .mirdain are already read when this runs.
+    // Each message of Gwaith's answer, as it arrives and again when catching up. Tool calls are
+    // already read when this runs.
     virtual void read(const QJsonObject &message) { Q_UNUSED(message) }
     // The tool a tool_call's ID called, or empty.
     QString toolName(const QString &callId) const;
@@ -98,7 +93,6 @@ private:
     std::map<QString, QString> toolCalls;
     // What Gwaith is doing, from the latest part of its answer.
     QString activity;
-    struct { QString id; QString name; } archive;
     QWebSocket *socket = nullptr;
     QTimer ping;
     bool sent = false;
