@@ -17,7 +17,8 @@ class QNetworkAccessManager;
 // authenticated calls to the Mirdain API at apiUrl. Also remembers the organization Forward is
 // registered with. A read-only account (Mirdain Forward Link, beside the app) uses the app's
 // sign-in without ever writing the config: refreshed tokens stay in memory, and a rejected
-// refresh token signs it out without clearing the app's sign-in.
+// refresh token signs it out without clearing the app's sign-in. Link signed in on its own uses
+// a Link token (see useLinkToken) instead.
 class Account : public QObject {
 public:
     Account(AppConfig &config, QNetworkAccessManager &network, const QString &apiUrl, bool readOnly = false);
@@ -25,6 +26,10 @@ public:
     std::function<void(const QUrl &url)> openUrl;
 
     bool signedIn() const;
+    // Mirdain Forward Link's own token (/api/v1/link on the server), used as is in place of an
+    // access token: it doesn't expire, and Mirdain answers 401 once it's revoked.
+    void useLinkToken(const QString &token) { linkToken = token; }
+    bool usesLinkToken() const { return !linkToken.isEmpty(); }
     QString email() const;
     // The last sign-in that failed, until the next one starts.
     QString signInError() const { return lastSignInError; }
@@ -63,6 +68,7 @@ private:
     QString lastSignInError;
     QString accessToken;
     QDateTime accessExpiry;
+    QString linkToken;
     QList<std::function<void(const QString &token)>> waitingForToken;
 
     void withAccessToken(std::function<void(const QString &token)> use);

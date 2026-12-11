@@ -106,8 +106,15 @@ void LinkService::report()
 
 void LinkService::refresh()
 {
-    const auto path = QString("/api/v1/client/organizations/%1/printers").arg(organization);
+    // A Link token lists its own organization's printers, the same way.
+    const auto path = account.usesLinkToken() ? QString("/api/v1/link/printers")
+        : QString("/api/v1/client/organizations/%1/printers").arg(organization);
     account.request("GET", path, {}, [this](int status, const QJsonDocument &body) {
+        // The Link token was revoked, or its creator left the organization.
+        if (status == 401 && account.usesLinkToken()) {
+            account.signOut();
+            return;
+        }
         if (status != 200) {
             qWarning() << "Couldn’t list the organization's printers: HTTP" << status;
             lastListError = status ? QString("Mirdain answered HTTP %1.").arg(status) : "Couldn’t reach Mirdain.";

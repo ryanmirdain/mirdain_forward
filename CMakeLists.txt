@@ -22,7 +22,14 @@ FetchContent_Declare(miniz
 FetchContent_MakeAvailable(miniz)
 include(cmake/Bgcode.cmake)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network HttpServer WebSockets Mqtt Concurrent)
+# Builds only Mirdain Forward Link, without the app, its pages, Widgets or HttpServer: the
+# command line Link for computers without Forward, such as a print farm's Linux box.
+option(FORWARD_LINK_ONLY "Build only Mirdain Forward Link (forward_link)" OFF)
+if(FORWARD_LINK_ONLY)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Network WebSockets Mqtt Concurrent)
+else()
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network HttpServer WebSockets Mqtt Concurrent)
+endif()
 find_package(OpenSSL 3 REQUIRED)
 qt_standard_project_setup()
 
@@ -104,6 +111,42 @@ target_include_directories(forward_account PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/s
 target_compile_features(forward_account PUBLIC cxx_std_17)
 target_link_libraries(forward_account PUBLIC Qt6::Network)
 
+# Called with Forward's own session from its pages; override only for local test builds.
+set(FORWARD_API_URL "https://api.mirdainsystems.com" CACHE STRING "Mirdain API that Forward's pages and Link use")
+
+# Mirdain Forward Link: connects Mirdain for the organization's printers on this network, without
+# windows. The app starts it from beside its own executable.
+qt_add_executable(forward_link
+    src/link/main.cpp
+    src/link/LinkService.h src/link/LinkService.cpp
+    src/link/LinkSignIn.h src/link/LinkSignIn.cpp
+    src/link/LinkConsole.h src/link/LinkConsole.cpp
+    src/link/OrganizationSocket.h src/link/OrganizationSocket.cpp
+    src/link/PrinterLink.h src/link/PrinterLink.cpp
+    src/link/MirdainPrinter.h src/link/MirdainPrinter.cpp
+    src/link/StatusReport.h src/link/StatusReport.cpp
+    src/link/StatusChannel.h src/link/StatusChannel.cpp
+    src/link/LinkStatus.h
+)
+target_link_libraries(forward_link PRIVATE forward_printers forward_account Qt6::WebSockets)
+target_compile_definitions(forward_link PRIVATE FORWARD_API_URL="${FORWARD_API_URL}")
+if(FORWARD_LINK_ONLY)
+    # Installed as bin/forward_link beside lib/, which holds the Qt libraries it ships with.
+    if(APPLE)
+        set_target_properties(forward_link PROPERTIES INSTALL_RPATH "@executable_path/../lib")
+    else()
+        set_target_properties(forward_link PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+    endif()
+    # Its own component: the fetched libraries bring install rules of their own.
+    install(TARGETS forward_link RUNTIME DESTINATION bin COMPONENT link)
+    return()
+endif()
+if(APPLE)
+    set_target_properties(forward_link PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Mirdain Forward.app/Contents/MacOS"
+        BUILD_RPATH "@executable_path/../Frameworks")
+endif()
+
 qt_add_executable(mirdain_forward MACOSX_BUNDLE
     src/main.cpp
     src/app/AppPreferences.h src/app/AppPreferences.cpp
@@ -155,6 +198,7 @@ set_source_files_properties("${web_output}" PROPERTIES GENERATED TRUE)
 qt_add_resources(mirdain_forward pages PREFIX "/web" BASE "${CMAKE_CURRENT_BINARY_DIR}/web" FILES "${web_output}")
 target_include_directories(mirdain_forward PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(mirdain_forward PRIVATE cxx_std_17)
+add_dependencies(mirdain_forward forward_link)
 target_link_libraries(mirdain_forward PRIVATE forward_printers forward_account Qt6::Widgets Qt6::Network Qt6::HttpServer Qt6::WebSockets Qt6::Mqtt Qt6::Concurrent)
 set_target_properties(mirdain_forward PROPERTIES
     WIN32_EXECUTABLE TRUE
@@ -180,8 +224,6 @@ if(FORWARD_GWAITH_URL MATCHES "^http://")
         <key>host.docker.internal</key><dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
     </dict></dict>")
 endif()
-# Called with Forward's own session from its pages; override only for local test builds.
-set(FORWARD_API_URL "https://api.mirdainsystems.com" CACHE STRING "Mirdain API that Forward's pages use")
 # Loaded by Open Slicer; override only for local test builds, e.g. http://localhost:5173/.
 set(FORWARD_SLICER_URL "https://slicer.mirdainsystems.com/" CACHE STRING "Web slicer opened in the slicer window")
 target_compile_definitions(mirdain_forward PRIVATE FORWARD_API_URL="${FORWARD_API_URL}" FORWARD_SLICER_URL="${FORWARD_SLICER_URL}"
@@ -190,27 +232,6 @@ target_compile_definitions(mirdain_forward PRIVATE FORWARD_API_URL="${FORWARD_AP
 option(FORWARD_WEB_INSPECTOR "Make Forward's web views inspectable, for local test builds" OFF)
 if(FORWARD_WEB_INSPECTOR)
     target_compile_definitions(mirdain_forward PRIVATE FORWARD_WEB_INSPECTOR)
-endif()
-
-# Mirdain Forward Link: connects Mirdain for the organization's printers on this network, without
-# windows. The app starts it from beside its own executable.
-qt_add_executable(forward_link
-    src/link/main.cpp
-    src/link/LinkService.h src/link/LinkService.cpp
-    src/link/OrganizationSocket.h src/link/OrganizationSocket.cpp
-    src/link/PrinterLink.h src/link/PrinterLink.cpp
-    src/link/MirdainPrinter.h src/link/MirdainPrinter.cpp
-    src/link/StatusReport.h src/link/StatusReport.cpp
-    src/link/StatusChannel.h src/link/StatusChannel.cpp
-    src/link/LinkStatus.h
-)
-target_link_libraries(forward_link PRIVATE forward_printers forward_account Qt6::WebSockets)
-target_compile_definitions(forward_link PRIVATE FORWARD_API_URL="${FORWARD_API_URL}")
-add_dependencies(mirdain_forward forward_link)
-if(APPLE)
-    set_target_properties(forward_link PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Mirdain Forward.app/Contents/MacOS"
-        BUILD_RPATH "@executable_path/../Frameworks")
 endif()
 
 if(APPLE)

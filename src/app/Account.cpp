@@ -38,7 +38,7 @@ Account::Account(AppConfig &config, QNetworkAccessManager &network, const QStrin
 
 bool Account::signedIn() const
 {
-    return !config.section("account").value("refresh_token").toString().isEmpty();
+    return usesLinkToken() || !config.section("account").value("refresh_token").toString().isEmpty();
 }
 
 QString Account::email() const
@@ -140,6 +140,10 @@ void Account::exchange(const QUrlQuery &form, std::function<void(int status, con
 
 void Account::withAccessToken(std::function<void(const QString &token)> use)
 {
+    if (usesLinkToken()) {
+        use(linkToken);
+        return;
+    }
     if (!accessToken.isEmpty() && accessExpiry > QDateTime::currentDateTime().addSecs(60)) {
         use(accessToken);
         return;

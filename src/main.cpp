@@ -440,7 +440,7 @@ private:
         if (!account.signedIn() || organization <= 0 || !preferences.linkEnabled()) return;
         if (preferences.linkPowerSaving() && linkIdle) return;
         link.setProgram(QCoreApplication::applicationDirPath() + "/forward_link");
-        link.setArguments({"--api-url", FORWARD_API_URL, "--organization", QString::number(organization),
+        link.setArguments({"--api-url", FORWARD_API_URL, "--forward-login", "--organization", QString::number(organization),
             "--parent-pid", QString::number(QCoreApplication::applicationPid())});
         link.setProcessChannelMode(QProcess::ForwardedChannels);
         link.start();

@@ -9,10 +9,10 @@
 
 #include <stdexcept>
 
-AppConfig::AppConfig()
+AppConfig::AppConfig(const QString &fileName)
 {
     // Keep the existing filename and printer data in place.
-    path = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("printers.json");
+    path = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(fileName);
     QFile file(path);
     if (!file.exists()) return;
     if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error(file.errorString().toStdString());

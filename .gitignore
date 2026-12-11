@@ -1,5 +1,4 @@
-/build/
-/build-deps/
+/build*/
 /dist/
 .DS_Store
 /.release-keys/

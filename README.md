@@ -249,6 +249,39 @@ Qt's `QStandardPaths::AppDataLocation`:
 
 Download URLs, authorization, and printer credentials are not saved.
 
+## Link on its own
+
+Forward starts Link (`forward_link`, beside its executable) with `--forward-login`, so Link uses
+Forward's sign-in and organization from `printers.json`, which it only reads. Started with no
+arguments, as on a print farm's headless computer, Link signs in on its own with a Link token
+instead: it prints a code and a link to the web slicer, where a member who isn't a guest approves
+the computer for one of their organizations (Link a computer, in the account menu). Link polls
+meanwhile and replaces a code that expires. The token, its organization, and the API it was made on
+are saved in `link.json` beside `printers.json`; Link asks for a new code when started against
+another API, or after Mirdain stops accepting the token (it was revoked, or its creator left the
+organization).
+
+In a terminal, Link on its own draws a live display (`src/link/LinkConsole.cpp`): the code to
+approve, then its printers' states, the prints they run, and its latest log lines, redrawn in
+place; a line too long for the terminal scrolls through its text. `--plain`, `NO_COLOR`, output
+that isn't a terminal (systemd, a pipe or a file), and `--forward-login` keep plain log lines.
+
+```bash
+forward_link --api-url http://localhost:8000
+```
+
+To build Link alone, without the app, its pages, npm, Widgets or HttpServer, configure with
+`-DFORWARD_LINK_ONLY=ON` and package it with `packaging/link/package.sh`, which bundles the Qt
+libraries and TLS plugins it loads into a tarball in `dist/`. The `Build Link` workflow
+(`.github/workflows/link.yml`) does this for Linux (x86_64, arm64) and macOS (arm64, x86_64),
+without FFmpeg, so Link there shows no RTSP cameras.
+
+```bash
+cmake -S . -B build-link -DFORWARD_LINK_ONLY=ON -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+cmake --build build-link
+packaging/link/package.sh build-link "$(brew --prefix qt)" forward_link-macos-arm64
+```
+
 ## Source layout
 
 ```text
