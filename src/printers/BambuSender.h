@@ -70,5 +70,5 @@ private:
     void receive(const QJsonObject &report);
     void upload();
     void startPrint();
-    void finish(const QString &error = {});
+    void finish(const QString &error = {}, bool retry = false);
 };

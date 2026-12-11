@@ -91,9 +91,9 @@ void PrinterSender::send(PrinterFile file, const QJsonObject &connection)
         activeJob.release()->deleteLater();
         emit completed();
     });
-    connect(activeJob.get(), &PrinterSendJob::failed, this, [this](const QString &message) {
+    connect(activeJob.get(), &PrinterSendJob::failed, this, [this](const QString &message, bool retry) {
         activeJob.release()->deleteLater();
-        emit failed(message);
+        emit failed(message, retry);
     });
     activeJob->send(std::move(file));
 }

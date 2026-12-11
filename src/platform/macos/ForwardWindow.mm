@@ -25,6 +25,11 @@ static NSColor *pageBackground() { return [NSColor colorWithSRGBRed:0x0a / 255.0
     _webView = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
     _webView.navigationDelegate = self;
     _webView.UIDelegate = self;
+#ifdef FORWARD_WEB_INSPECTOR
+    // Safari's Develop menu can attach, and right-click offers Inspect Element.
+    if (@available(macOS 13.3, *)) _webView.inspectable = YES;
+    [_webView.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+#endif
     [_webView setValue:@NO forKey:@"drawsBackground"];
 
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 800)
@@ -80,6 +85,13 @@ static NSColor *pageBackground() { return [NSColor colorWithSRGBRed:0x0a / 255.0
     }
     decisionHandler(WKNavigationActionPolicyCancel);
     [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
+// WebKit can end the page's process while the Mac sleeps or Forward sits in the background; the
+// web view draws no background, so the window then shows black until the page loads again.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+    [webView reload];
 }
 
 // target=_blank and window.open open in the default browser.

@@ -7,6 +7,8 @@
 
 // The server closes a client socket that stays quiet for 70 seconds.
 static constexpr int pingMs = 15000;
+// The server answers each ping with client:pong; a socket with no answer this long is dead.
+static constexpr int pongTimeoutMs = 10000;
 static constexpr int reconnectMs = 5000;
 // After the server refuses the sign-in (the user lost access), Link waits longer before trying again.
 static constexpr int rejectedReconnectMs = 60000;
@@ -25,10 +27,13 @@ OrganizationSocket::OrganizationSocket(Account &account, const QString &apiUrl, 
     : account(account), url(socketUrlFor(apiUrl, organization))
 {
     ping.setInterval(pingMs);
-    connect(&ping, &QTimer::timeout, this, [this] { send("client:ping", {}); });
+    connect(&ping, &QTimer::timeout, this, [this] { checkAlive(pongTimeoutMs); });
     reconnect.setSingleShot(true);
     connect(&reconnect, &QTimer::timeout, this, [this] { open(); });
-    connect(&socket, &QWebSocket::textMessageReceived, this, [this](const QString &text) { receive(text); });
+    connect(&socket, &QWebSocket::textMessageReceived, this, [this](const QString &text) {
+        ++heard;
+        receive(text);
+    });
     connect(&socket, &QWebSocket::connected, this, [this] { ping.start(); });
     connect(&socket, &QWebSocket::disconnected, this, [this] {
         ping.stop();
@@ -55,6 +60,18 @@ void OrganizationSocket::subscribe(const QString &ns, std::function<void(const Q
 void OrganizationSocket::open()
 {
     socket.open(url);
+}
+
+void OrganizationSocket::checkAlive(int withinMs)
+{
+    if (socket.state() != QAbstractSocket::ConnectedState) return;
+    send("client:ping", {});
+    QTimer::singleShot(withinMs, this, [this, before = heard] {
+        if (heard != before || socket.state() != QAbstractSocket::ConnectedState) return;
+        qWarning() << "Organization socket: Mirdain stopped answering; reconnecting";
+        // Reported as disconnected, which reconnects.
+        socket.abort();
+    });
 }
 
 void OrganizationSocket::send(const QString &ns, const QJsonObject &message)

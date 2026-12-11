@@ -15,7 +15,8 @@ class Account;
 // /api/v1/client/organizations/{id}/ws, signed in printers-only ("watch": "printers"), so it never
 // counts as someone viewing the organization. Parts of Link subscribe to the messages Mirdain
 // pushes on it by namespace, such as printers:changed when a printer is added, edited or removed.
-// It pings to stay open and reconnects with a fresh token after it closes; since messages sent
+// It pings to stay open and reconnects with a fresh token after it closes, or after Mirdain stops
+// answering its pings, as a socket left on a network this computer moved off does; since messages sent
 // while it was away are lost, subscribers to connected catch up after each sign-in.
 class OrganizationSocket : public QObject {
 public:
@@ -34,8 +35,12 @@ private:
     QTimer reconnect;
     QMap<QString, std::vector<std::function<void(const QJsonObject &)>>> handlers;
     std::vector<std::function<void()>> connectedHandlers;
+    // Counts messages from Mirdain, so checkAlive can tell whether any came.
+    int heard = 0;
 
     void open();
+    // Pings Mirdain and drops the socket, to reconnect, unless something arrives within withinMs.
+    void checkAlive(int withinMs);
     void receive(const QString &text);
     void send(const QString &ns, const QJsonObject &message);
 };

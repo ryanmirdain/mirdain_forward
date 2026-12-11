@@ -24,7 +24,7 @@ class Notification;
 // returns: its subscription. It changes the notification through the handle while it works, and
 // releases it when done, which takes the notification away, at once or after a while. The user's
 // × belongs to this class: it takes the notification away for good, and the handle's later
-// updates are ignored. With notifications turned off in Preferences, open() returns a handle
+// updates are ignored. With notifications turned off in Settings, open() returns a handle
 // that shows nothing.
 class Notifications : public QObject {
 public:
@@ -40,6 +40,7 @@ public:
         GwaithNeedsUser,    // Gwaith finished, but the user must act to send the plate
         GwaithFailed,
         TrayHint,           // where Forward keeps running after setup (Windows)
+        LinkNotice,         // a notice Link sent (LinkStatus.h)
     };
     using Indicator = NotificationOverlay::Indicator;
 
@@ -53,15 +54,17 @@ public:
         double progress = 0;
         // Clicking it (macOS and Windows); without one, it isn't clickable.
         std::function<void()> activated;
+        // Shows while the user is in Forward's slicer window too (see setWindowVisible).
+        bool overWindow = false;
     };
 
-    // enabled says whether notifications are on (Preferences).
+    // enabled says whether notifications are on (Settings).
     Notifications(QSystemTrayIcon &tray, std::function<bool()> enabled);
     ~Notifications() override;
     std::unique_ptr<Notification> open(const Content &content);
-    // While the user is in Forward's slicer window (it's the active window) the card stays hidden.
-    // Its notifications are kept (their lingering still runs) and show once the user switches to
-    // another app or window, or closes, hides or minimizes it.
+    // While the user is in Forward's slicer window (it's the active window) the card shows only
+    // notifications with overWindow. The rest are kept (their lingering still runs) and show once
+    // the user switches to another app or window, or closes, hides or minimizes it.
     void setWindowVisible(bool visible);
 
 private:

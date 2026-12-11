@@ -4,6 +4,7 @@
 #include "printers/BambuMqtt.h"
 
 #include <QBuffer>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QMqttSubscription>
 #include <QRandomGenerator>
@@ -163,8 +164,12 @@ void BambuSendJob::receive(const QJsonObject &report)
             filaments = *fixedMapping;
         } else {
             try {
-                filaments = BambuFilaments::resolve(bindings,
-                    BambuFilaments::units(inventory, printerModel), colorOverrides);
+                const auto units = BambuFilaments::units(inventory, printerModel);
+                filaments = BambuFilaments::resolve(bindings, units, colorOverrides);
+                qInfo().noquote() << "Bambu filament mapping for" << file.filename << "(" + printerModel + "): use_ams"
+                    << filaments.useAms << "ams_mapping" << QJsonDocument(filaments.amsMapping).toJson(QJsonDocument::Compact)
+                    << "ams_mapping2" << QJsonDocument(filaments.amsMapping2).toJson(QJsonDocument::Compact)
+                    << "spools" << QJsonDocument(units).toJson(QJsonDocument::Compact);
             } catch (const std::exception &error) {
                 finish(QString::fromUtf8(error.what()));
                 return;
@@ -189,7 +194,8 @@ void BambuSendJob::upload()
     timeout.stop();
     reportUpload("Uploading Bambu plate over FTPS…", 0, file.data.size());
     connect(&transfer, &BambuFtpsUpload::progress, this, &PrinterSendJob::reportUpload);
-    connect(&transfer, &BambuFtpsUpload::failed, this, &BambuSendJob::finish);
+    // An upload that failed left at most a partial file; nothing started, so it can be sent again.
+    connect(&transfer, &BambuFtpsUpload::failed, this, [this](const QString &message) { finish(message, true); });
     connect(&transfer, &BambuFtpsUpload::completed, this, [this] {
         if (done) return;
         uploaded = true;
@@ -216,7 +222,7 @@ void BambuSendJob::startPrint()
     publish({{"print", command}});
 }
 
-void BambuSendJob::finish(const QString &error)
+void BambuSendJob::finish(const QString &error, bool retry)
 {
     if (done) return;
     done = true;
@@ -226,5 +232,5 @@ void BambuSendJob::finish(const QString &error)
     transfer.disconnect(this);
     transfer.stop();
     if (error.isEmpty()) emit completed();
-    else emit failed(error);
+    else emit failed(error, retry);
 }

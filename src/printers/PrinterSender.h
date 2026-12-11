@@ -64,7 +64,8 @@ public:
 signals:
     void progress(const SendProgress &progress);
     void completed(); // The printer accepted the print request.
-    void failed(const QString &message);
+    // retry as PrinterSendJob::failed says.
+    void failed(const QString &message, bool retry = false);
 
 protected:
     virtual int defaultPort() const = 0;

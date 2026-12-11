@@ -20,8 +20,9 @@ class Account;
 //             on entering Idle and whenever add_task arrives (taskAdded): Sending.
 //   Sending   until the printer reports the task's job: Printing, or failed after two minutes.
 //   Printing  the printer runs the in-progress task: its job carries the task's token (see
-//             PrinterSender::jobMatches). Once it stops, the task is complete, or failed if the
-//             printer says so: Idle.
+//             PrinterSender::jobMatches). Each new printer error goes to the task's log
+//             without changing its status. Once it stops, the task is complete, or failed if
+//             the printer says so: Idle.
 //   Busy      the printer runs something else: Idle once it stops.
 class MirdainPrinter : public QObject {
 public:
@@ -30,6 +31,8 @@ public:
     void taskAdded();
     // A cancel was sent to the printer: the running task ends cancelled once the printer stops.
     void cancelRequested() { cancelling = true; }
+    // A task is downloading or being sent, and the printer hasn't started it yet.
+    bool preparing() const { return state == State::Sending; }
     // Each step of a task this queue prints, as LinkStatus.h's task line without the printer.
     std::function<void(const QJsonObject &)> taskEvent;
 
@@ -49,7 +52,12 @@ private:
     // 100 times a stage.
     QString reportedStage;
     int reportedPercent = -1;
+    // The printer's last error sent to the in-progress task's log, so each goes out once.
+    QJsonObject reportedError;
     QElapsedTimer sentAt;
+    // The in-progress task's file, kept to send again when a send fails in a way that allows it.
+    PrinterFile file;
+    int sendAttempts = 0;
     // A request is out; polls don't move the state meanwhile.
     bool waiting = false;
     bool cancelling = false;
@@ -58,7 +66,9 @@ private:
     void enterIdle();
     void startNext(const QJsonArray &tasks);
     void send(const QJsonObject &claimed);
-    void finish(const QString &status, const QString &reason = {});
+    void sendFile();
+    void sendFailed(const QString &message, bool retry);
+    void finish(const QString &status, const QString &reason = {}, const QJsonObject &error = {});
     void notify(const QString &stage, const QString &message = {}, double progress = -1);
     void api(const QByteArray &verb, const QString &path, const QJsonObject &body,
         std::function<void(int status, const QJsonDocument &body)> done);

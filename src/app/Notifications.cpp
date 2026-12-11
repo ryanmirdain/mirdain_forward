@@ -26,6 +26,7 @@ bool Notifications::showsAsSystemNotification(Reason reason)
     case Reason::PrintFinished:
     case Reason::GwaithNeedsUser:
     case Reason::GwaithFailed:
+    case Reason::LinkNotice:
         return true;
     case Reason::PlateProgress:
     case Reason::GwaithProgress:
@@ -112,12 +113,12 @@ void Notifications::refresh()
 {
     if (!NotificationOverlay::available()) return;
     QList<NotificationOverlay::Item> items;
-    if (!windowVisible)
-        for (const auto &[id, entry] : entries) {
-            const auto &content = entry.content;
+    for (const auto &[id, entry] : entries) {
+        const auto &content = entry.content;
+        if (!windowVisible || content.overWindow)
             items.append({QString::number(id), content.title, content.body, content.indicator, content.progress,
                 bool(content.activated)});
-        }
+    }
     overlay.show(items);
 }
 

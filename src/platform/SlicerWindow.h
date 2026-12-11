@@ -67,8 +67,11 @@ public:
     // app), and the active window, so not merely open behind another app. The generic build has
     // no window, so never.
     bool visible() const;
+    // Whether the window is open and not minimized (nor, on macOS, hidden with the app), even
+    // behind other windows. The generic build has no window, so never.
+    bool shown() const;
     // Called after the window is shown, closed, minimized, restored, activated or deactivated,
-    // so visible() may differ.
+    // so visible() or shown() may differ.
     std::function<void()> visibilityChanged;
 
     struct Impl;

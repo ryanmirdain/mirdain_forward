@@ -65,6 +65,7 @@ int main(int argc, char *argv[])
     StatusChannel channel;
     service.changed = [&] { channel.send(service.printers(), service.listError()); };
     service.taskEvent = [&](const QJsonObject &event) { channel.sendTask(event); };
+    service.notice = [&](const QJsonObject &notice) { channel.sendNotice(notice); };
     service.organizationPrintersChanged = [&] { channel.sendPrintersChanged(); };
     channel.start();
     service.start();

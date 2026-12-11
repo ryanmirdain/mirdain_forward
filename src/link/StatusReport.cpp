@@ -3,10 +3,11 @@
 #include <QJsonArray>
 
 // Mirdain's printer statuses for the monitor's states (Bambu's gcode_state names).
-static QString printerStatus(const QJsonObject &status)
+static QString printerStatus(const QJsonObject &status, bool preparing)
 {
     if (!status.value("connected").toBool()) return "error";
     const auto state = status.value("state").toString();
+    if (preparing && state != "RUNNING" && state != "PREPARE" && state != "PAUSE") return "preparing";
     if (state == "RUNNING") return "printing";
     if (state == "PREPARE") return "starting";
     if (state == "PAUSE") return "paused";
@@ -15,7 +16,7 @@ static QString printerStatus(const QJsonObject &status)
     return "idle";
 }
 
-QJsonObject statusReport(const QJsonObject &monitorStatus)
+QJsonObject statusReport(const QJsonObject &monitorStatus, bool preparing)
 {
     const auto connected = monitorStatus.value("connected").toBool();
     const auto job = monitorStatus.value("job").toObject();
@@ -27,7 +28,7 @@ QJsonObject statusReport(const QJsonObject &monitorStatus)
         reportedJob = QJsonObject{{"job_id", file.isEmpty() ? name : file}, {"filename", file.isEmpty() ? name : file},
             {"part_name", name.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(name)}};
     const QJsonObject printerState{
-        {"status", printerStatus(monitorStatus)},
+        {"status", printerStatus(monitorStatus, preparing)},
         {"status_detail", error.isEmpty() ? QJsonValue(QJsonValue::Null)
             : QJsonValue(connected ? error : "Mirdain Forward can’t reach the printer: " + error)},
         {"job", reportedJob},

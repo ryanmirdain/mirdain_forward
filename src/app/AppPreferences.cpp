@@ -2,12 +2,9 @@
 #include "app/AppConfig.h"
 #include "platform/AppUpdater.h"
 
-#include <QMenu>
-
-AppPreferences::AppPreferences(AppConfig &config, AppUpdater &updater, QMenu &menu, std::function<void()> openPage)
+AppPreferences::AppPreferences(AppConfig &config, AppUpdater &updater)
     : config(config), updater(updater)
 {
-    menu.addAction("Preferences…", &menu, std::move(openPage));
 }
 
 bool AppPreferences::notificationsEnabled() const
@@ -25,6 +22,11 @@ bool AppPreferences::linkEnabled() const
     return config.section("preferences").value("run_link").toBool(true);
 }
 
+bool AppPreferences::linkPowerSaving() const
+{
+    return config.section("preferences").value("link_power_saving").toBool();
+}
+
 QJsonObject AppPreferences::toJson() const
 {
     const auto preferences = config.section("preferences");
@@ -36,10 +38,10 @@ QJsonObject AppPreferences::toJson() const
         {"notifications", notificationsEnabled()},
         // The native updater stores this setting itself.
         {"updates", updater.automaticChecksEnabled()}, {"updatesAvailable", updater.available()},
-        {"quitOnClose", quitOnWindowClose()}, {"runLink", linkEnabled()}};
+        {"quitOnClose", quitOnWindowClose()}, {"runLink", linkEnabled()}, {"powerSaving", linkPowerSaving()}};
 }
 
-void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool quitOnClose, bool runLink)
+void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool quitOnClose, bool runLink, bool powerSaving)
 {
     const auto status = startup.status();
     const bool registered = status == StartupRegistration::Status::Enabled || status == StartupRegistration::Status::RequiresApproval;
@@ -50,7 +52,10 @@ void AppPreferences::save(bool launchAtSignIn, bool notify, bool updates, bool q
     preferences.insert("quit_on_window_close", quitOnClose);
     const auto linkWas = linkEnabled();
     preferences.insert("run_link", runLink);
+    const auto savingWas = linkPowerSaving();
+    preferences.insert("link_power_saving", powerSaving);
     config.setSection("preferences", preferences);
     if (runLink != linkWas && linkChanged) linkChanged();
+    if (powerSaving != savingWas && powerSavingChanged) powerSavingChanged();
     if (updater.available()) updater.setAutomaticChecksEnabled(updates);
 }

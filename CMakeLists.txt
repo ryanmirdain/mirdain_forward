@@ -186,6 +186,11 @@ set(FORWARD_API_URL "https://api.mirdainsystems.com" CACHE STRING "Mirdain API t
 set(FORWARD_SLICER_URL "https://slicer.mirdainsystems.com/" CACHE STRING "Web slicer opened in the slicer window")
 target_compile_definitions(mirdain_forward PRIVATE FORWARD_API_URL="${FORWARD_API_URL}" FORWARD_SLICER_URL="${FORWARD_SLICER_URL}"
     FORWARD_GWAITH_URL="${FORWARD_GWAITH_URL}")
+# Lets Safari's Develop menu inspect the slicer window and Forward's own pages (macOS 13.3+).
+option(FORWARD_WEB_INSPECTOR "Make Forward's web views inspectable, for local test builds" OFF)
+if(FORWARD_WEB_INSPECTOR)
+    target_compile_definitions(mirdain_forward PRIVATE FORWARD_WEB_INSPECTOR)
+endif()
 
 # Mirdain Forward Link: connects Mirdain for the organization's printers on this network, without
 # windows. The app starts it from beside its own executable.

@@ -42,6 +42,12 @@ void StatusChannel::sendTask(const QJsonObject &event)
     socket.write(QJsonDocument(QJsonObject{{"task", event}}).toJson(QJsonDocument::Compact) + '\n');
 }
 
+void StatusChannel::sendNotice(const QJsonObject &notice)
+{
+    if (socket.state() != QLocalSocket::ConnectedState) return;
+    socket.write(QJsonDocument(QJsonObject{{"notice", notice}}).toJson(QJsonDocument::Compact) + '\n');
+}
+
 void StatusChannel::sendPrintersChanged()
 {
     if (socket.state() != QLocalSocket::ConnectedState) return;

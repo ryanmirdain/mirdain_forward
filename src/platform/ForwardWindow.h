@@ -4,7 +4,7 @@
 
 #include <memory>
 
-// Forward's own pages (setup, Preferences, Organization; see SetupServer) in a small window of
+// Forward's own pages (setup and Organization; see SetupServer) in a small window of
 // their own with a standard title bar, apart from the slicer window. Only Forward's pages stay in
 // it: other links open in the default browser. The pages need no bridge: they call Forward over HTTP.
 // The generic build opens the pages in a browser instead.

@@ -15,6 +15,8 @@ public:
     void send(const QJsonArray &printers, const QString &error);
     // A task's step, sent only while the app is connected; it isn't kept for later.
     void sendTask(const QJsonObject &event);
+    // A notice (LinkStatus.h's notice line), sent only while the app is connected.
+    void sendNotice(const QJsonObject &notice);
     // The organization's printers changed; sent only while the app is connected.
     void sendPrintersChanged();
 

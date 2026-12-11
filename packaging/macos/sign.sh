@@ -22,5 +22,7 @@ find "$app/Contents/Frameworks" -maxdepth 1 -name '*.framework' ! -name Sparkle.
     identity=$1; shift
     /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$@"
 ' sh "$identity" {} +
+# Link sits beside the app's executable; signing the bundle leaves its ad-hoc signature in place.
+sign "$app/Contents/MacOS/forward_link"
 sign "$app"
 /usr/bin/codesign --verify --deep --strict "$app"

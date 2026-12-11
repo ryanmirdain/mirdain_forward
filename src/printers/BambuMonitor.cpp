@@ -18,8 +18,16 @@
 #include <stdexcept>
 
 // After a dropped MQTT or camera connection, wait this long before connecting again. A printer
-// that cannot be reached is woken and retried sooner, as BambuDiscovery.h describes.
+// that cannot be reached is woken and retried sooner, as BambuDiscovery.h describes, and the
+// monitor reports an error only after those attempts fail.
 constexpr int ReconnectDelay = 5000;
+// An attempt that hasn't connected by now counts as a printer that can't be reached. Without it,
+// an address that drops packets, as the old one does after a network change, waits out the
+// system's TCP timeout (about 75 seconds on macOS).
+constexpr int ConnectTimeout = 10000;
+// MQTT keepalive in seconds. A session left on a network this computer moved off goes silent
+// rather than failing; the client drops it after unanswered pings.
+constexpr int KeepAliveSeconds = 10;
 
 BambuMonitor::BambuMonitor(const QJsonObject &connection, const QString &printerModel)
     : printerModel(printerModel)
@@ -35,6 +43,12 @@ BambuMonitor::BambuMonitor(const QJsonObject &connection, const QString &printer
     connect(&reconnect, &QTimer::timeout, this, [this] {
         ++retries;
         connectMqtt();
+    });
+    connectTimeout.setSingleShot(true);
+    connect(&connectTimeout, &QTimer::timeout, this, [this] {
+        // The next attempt replaces the client; this one's late signals must not count.
+        mqtt->disconnect(this);
+        retry(true, QString("Nothing answered at %1:%2 within %3 seconds.").arg(host).arg(port).arg(ConnectTimeout / 1000));
     });
 }
 
@@ -66,7 +80,9 @@ void BambuMonitor::connectMqtt()
     mqtt->setClientId("mirdain_" + QUuid::createUuid().toString(QUuid::Id128).left(12));
     mqtt->setUsername("bblp");
     mqtt->setPassword(accessCode);
+    mqtt->setKeepAlive(KeepAliveSeconds);
     connect(mqtt.get(), &QMqttClient::connected, this, [this] {
+        connectTimeout.stop();
         auto *subscription = mqtt->subscribe(QMqttTopicFilter("device/" + serial + "/report"));
         // A session without reports is useless: dropping it makes the disconnect handler retry.
         if (!subscription) {
@@ -87,15 +103,12 @@ void BambuMonitor::connectMqtt()
     });
     connect(mqtt.get(), &QMqttClient::errorChanged, this, [this](QMqttClient::ClientError clientError) {
         if (clientError == QMqttClient::NoError) return;
-        error = bambuMqttError(*mqtt, clientError);
-        if (clientError == QMqttClient::TransportInvalid) {
-            wakeBambu(host);
-            reconnect.start(retries + 1 < BambuWakeAttempts ? BambuWakeDelay : ReconnectDelay);
-        } else reconnect.start(ReconnectDelay);
+        retry(clientError == QMqttClient::TransportInvalid, bambuMqttError(*mqtt, clientError));
     });
+    // A dropped session reports nothing yet: its reconnects say whether the printer is gone. A
+    // failed attempt already scheduled its retry.
     connect(mqtt.get(), &QMqttClient::disconnected, this, [this] {
-        if (error.isEmpty()) error = "Bambu disconnected. Reconnecting…";
-        reconnect.start(ReconnectDelay);
+        if (!reconnect.isActive()) reconnect.start(ReconnectDelay);
     });
     connect(mqtt.get(), &QMqttClient::messageReceived, this, [this](const QByteArray &bytes, const QMqttTopicName &) {
         receive(QJsonDocument::fromJson(bytes).object().value("print").toObject());
@@ -104,6 +117,23 @@ void BambuMonitor::connectMqtt()
     auto tls = QSslConfiguration::defaultConfiguration();
     tls.setPeerVerifyMode(QSslSocket::VerifyNone);
     mqtt->connectToHostEncrypted(tls);
+    connectTimeout.start(ConnectTimeout);
+}
+
+// A connection that fails before it opens may be a sleeping printer: it's woken and retried
+// without reporting an error until the wake attempts run out.
+void BambuMonitor::retry(bool unreachable, const QString &message)
+{
+    connectTimeout.stop();
+    if (unreachable) {
+        wakeBambu(host);
+        if (retries + 1 < BambuWakeAttempts) {
+            reconnect.start(BambuWakeDelay);
+            return;
+        }
+    }
+    error = message;
+    reconnect.start(ReconnectDelay);
 }
 
 void BambuMonitor::receive(const QJsonObject &print)

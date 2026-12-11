@@ -28,6 +28,7 @@ private:
     QString printerModel;
     std::unique_ptr<QMqttClient> mqtt;
     QTimer reconnect;
+    QTimer connectTimeout;
     int retries = 0; // Reconnects since the printer last reported.
     QJsonObject report; // The merged "print" report.
     QString error;
@@ -40,6 +41,8 @@ private:
     int sequence = 0;
 
     void connectMqtt();
+    // Schedules the next attempt after a failed one; unreachable wakes the printer first.
+    void retry(bool unreachable, const QString &message);
     void receive(const QJsonObject &print);
     void connectCamera();
 };

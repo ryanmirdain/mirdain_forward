@@ -15,7 +15,7 @@ class QHttpServerRequest;
 class QHttpServerResponder;
 class QHttpServerResponse;
 
-// Serves Forward's own pages (onboarding, preferences, organization; built from web/) and the
+// Serves Forward's own pages (onboarding and organization; built from web/) and the
 // /api/app/* routes they call. The pages are same-origin with these routes, which answer no
 // other origin. Forward calls the Mirdain API for them with its own session.
 class SetupServer : public QObject {

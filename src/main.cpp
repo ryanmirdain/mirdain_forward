@@ -164,7 +164,14 @@ public:
         // Each organization printer Link handles, and whether it's connected, standing by, or not.
         linkMenu = menu.addMenu("Link");
         linkMenu->setToolTipsVisible(true);
-        connect(linkMenu, &QMenu::aboutToShow, this, [this] { fillLinkMenu(); });
+        connect(linkMenu, &QMenu::aboutToShow, this, [this] {
+            fillLinkMenu();
+            linkMenuTick.start();
+        });
+        connect(linkMenu, &QMenu::aboutToHide, &linkMenuTick, &QTimer::stop);
+        // Counts down each printer's retry while the menu is open.
+        linkMenuTick.setInterval(1000);
+        connect(&linkMenuTick, &QTimer::timeout, this, [this] { fillLinkMenu(); });
         listenForLink();
         menu.addSeparator();
         menu.addAction("Quit", qApp, &QApplication::quit);
@@ -257,6 +264,16 @@ public:
                 } else if (method == "signOut") {
                     account.signOut();
                     reply(Status::Ok, {});
+                } else if (method == "preferences") reply(Status::Ok, preferences.toJson());
+                // The slicer's Settings tab: as onboarding's step, with Link and quitting on close too.
+                else if (method == "savePreferences") {
+                    preferences.save(body.value("launchAtSignIn").toBool(), body.value("notifications").toBool(),
+                        body.value("updates").toBool(), body.value("quitOnClose").toBool(), body.value("runLink").toBool(true),
+                        body.value("powerSaving").toBool(preferences.linkPowerSaving()));
+                    reply(Status::Ok, preferences.toJson());
+                } else if (method == "startupSettings") {
+                    preferences.openStartupSettings();
+                    reply(Status::Ok, {});
                 } else if (method == "addPrinter") {
                     // Printers are added on the slicer's own Add Printer tab.
                     reply(Status::Ok, {});
@@ -279,6 +296,13 @@ public:
             else slicer->showSlicer();
         };
         preferences.linkChanged = [this] { restartLink(); };
+        preferences.powerSavingChanged = [this] { updateLinkPowerSaving(); };
+        linkIdleTimer.setSingleShot(true);
+        linkIdleTimer.setInterval(30 * 60 * 1000);
+        connect(&linkIdleTimer, &QTimer::timeout, this, [this] {
+            linkIdle = true;
+            restartLink();
+        });
         // Gwaith's drop targets and Explorer's menu follow the organization's printers.
         setup.printersChanged = [this] { updateShellMenu(); };
         setup.organizationChanged = [this] {
@@ -305,7 +329,11 @@ public:
             else qApp->quit();
         };
         // Notifications show by the tray icon only while the window is out of sight.
-        slicer->visibilityChanged = [this] { notifications.setWindowVisible(slicer->visible()); };
+        // With power saving on, Link also follows the window.
+        slicer->visibilityChanged = [this] {
+            notifications.setWindowVisible(slicer->visible());
+            updateLinkPowerSaving();
+        };
         account.changed = [this] {
             restartLink();
             slicer->accountChanged();
@@ -383,6 +411,8 @@ public:
         if (account.signedIn() && setup.onboardingComplete())
             setup.reloadOrganization([this](const QString &error) { if (!error.isEmpty()) restartLink(); });
         updater.start();
+        // Forward launched at sign-in starts without its window, so power saving's countdown starts too.
+        updateLinkPowerSaving();
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
             link.kill();
             link.waitForFinished(3000);
@@ -408,11 +438,28 @@ private:
         refreshLinkMenu();
         const auto organization = account.organization().value("id").toInt();
         if (!account.signedIn() || organization <= 0 || !preferences.linkEnabled()) return;
+        if (preferences.linkPowerSaving() && linkIdle) return;
         link.setProgram(QCoreApplication::applicationDirPath() + "/forward_link");
         link.setArguments({"--api-url", FORWARD_API_URL, "--organization", QString::number(organization),
             "--parent-pid", QString::number(QCoreApplication::applicationPid())});
         link.setProcessChannelMode(QProcess::ForwardedChannels);
         link.start();
+    }
+
+    // Power saving: once the window has been closed or minimized for linkIdleTimer's 30 minutes,
+    // Link is idle and stays stopped until the window is open again.
+    QTimer linkIdleTimer;
+    bool linkIdle = false;
+    void updateLinkPowerSaving()
+    {
+        if (preferences.linkPowerSaving() && !slicer->shown()) {
+            if (!linkIdle && !linkIdleTimer.isActive()) linkIdleTimer.start();
+            return;
+        }
+        linkIdleTimer.stop();
+        if (!linkIdle) return;
+        linkIdle = false;
+        restartLink();
     }
 
     // Link reports its printers on LinkStatus.h's local socket. Only the latest connection counts:
@@ -425,6 +472,7 @@ private:
     // Link has sent its printers since it last started.
     bool linkReported = false;
     QMenu *linkMenu = nullptr;
+    QTimer linkMenuTick;
 
     void listenForLink()
     {
@@ -445,6 +493,10 @@ private:
                             linkTask(message.value("task").toObject());
                             continue;
                         }
+                        if (message.contains("notice")) {
+                            linkNotice(message.value("notice").toObject());
+                            continue;
+                        }
                         if (message.value("printers_changed").toBool()) {
                             setup.reloadPrinters();
                             continue;
@@ -458,6 +510,7 @@ private:
                 connect(socket, &QLocalSocket::disconnected, this, [this, socket] {
                     if (socket == linkSocket) {
                         linkSocket = nullptr;
+                        linkNotices.clear();
                         linkPrinters = {};
                         linkReported = false;
                         refreshLinkMenu();
@@ -473,7 +526,8 @@ private:
 
     // A step of a Mirdain task a printer Link leads prints (LinkStatus.h), as a print
     // notification: one, updated in place, from receiving the task until the print starts, then
-    // none while it prints, and a new one when it ends.
+    // none while it prints, and a new one when it ends. Like Link's notices, they show over the
+    // slicer window too, since nothing in the window shows Link's prints.
     void linkTask(const QJsonObject &task)
     {
         namespace Stage = LinkStatus::Task;
@@ -488,6 +542,7 @@ private:
         const auto plate = name.isEmpty() ? QString("a print") : name;
         if (stage == Stage::Received || stage == Stage::Downloading || stage == Stage::Sending) {
             Notifications::Content content{Reason::PlateProgress, printer, "Received " + plate, Indicator::Spinner};
+            content.overWindow = true;
             if (stage != Stage::Received) {
                 content.body = stage == Stage::Downloading ? "Downloading " + plate
                     : message.isEmpty() ? "Sending " + plate + " to the printer" : message;
@@ -505,7 +560,8 @@ private:
         // prints; its end, or a failure before it started, is a new notification.
         taskNotices.erase(id);
         if (stage == Stage::Printing) return;
-        const auto settle = [&](const Notifications::Content &content, int lingerMs) {
+        const auto settle = [&](Notifications::Content content, int lingerMs) {
+            content.overWindow = true;
             notifications.open(content)->release(lingerMs);
         };
         if (stage == Stage::Complete)
@@ -517,6 +573,36 @@ private:
                 Indicator::Failed}, -1);
     }
 
+    // Link's open notices, by Link's ID.
+    std::map<QString, std::unique_ptr<Notification>> linkNotices;
+
+    // A notice Link sent (LinkStatus.h): opened, or updated in place while open, and shown over the
+    // slicer window too.
+    void linkNotice(const QJsonObject &notice)
+    {
+        namespace Name = LinkStatus::Indicator;
+        using Indicator = Notifications::Indicator;
+        static const QMap<QString, Indicator> indicators{
+            {Name::Spinner, Indicator::Spinner},
+            {Name::Progress, Indicator::Progress},
+            {Name::Done, Indicator::Done},
+            {Name::Failed, Indicator::Failed},
+            {Name::Attention, Indicator::Attention},
+        };
+        Notifications::Content content{Notifications::Reason::LinkNotice, notice.value("title").toString(),
+            notice.value("body").toString(), indicators.value(notice.value("indicator").toString(), Indicator::None),
+            notice.value("progress").toDouble()};
+        content.overWindow = true;
+        const auto id = notice.value("id").toString();
+        auto &handle = linkNotices[id];
+        if (handle && handle->active()) handle->update(content);
+        else handle = notifications.open(content);
+        if (notice.contains("linger")) {
+            handle->release(notice.value("linger").toInt());
+            linkNotices.erase(id);
+        }
+    }
+
     // Rebuilt each time the menu opens, and while it's open when Link reports.
     void refreshLinkMenu()
     {
@@ -525,15 +611,36 @@ private:
 
     void fillLinkMenu()
     {
-        linkMenu->clear();
-        const auto note = [this](const QString &text) { linkMenu->addAction(text)->setEnabled(false); };
+        // Lines of (text, tooltip). The menu's items are updated in place when the lines match
+        // them in number, so the countdown doesn't make the open menu flicker.
+        QList<std::pair<QString, QString>> lines;
+        const auto show = [this, &lines] {
+            auto actions = linkMenu->actions();
+            if (actions.size() != lines.size()) {
+                linkMenu->clear();
+                actions.clear();
+                for (qsizetype i = 0; i < lines.size(); ++i) {
+                    actions.append(linkMenu->addAction(QString()));
+                    actions.last()->setEnabled(false);
+                }
+            }
+            for (qsizetype i = 0; i < lines.size(); ++i) {
+                actions[i]->setText(lines[i].first);
+                actions[i]->setToolTip(lines[i].second);
+            }
+        };
+        const auto note = [&](const QString &text) {
+            lines.append({text, {}});
+            show();
+        };
         if (!account.signedIn()) return note("Sign in to connect printers");
         if (account.organization().isEmpty()) return note("Choose an organization to connect printers");
-        if (!preferences.linkEnabled()) return note("Turned off in Preferences");
+        if (!preferences.linkEnabled()) return note("Turned off in Settings");
+        if (preferences.linkPowerSaving() && linkIdle) return note("Paused to save power until you open Forward");
         if (link.state() == QProcess::NotRunning) return note("Link isn’t running");
         if (!linkReported) return note("Looking for printers…");
-        if (!linkError.isEmpty()) note("Couldn’t list printers: " + linkError);
-        if (linkPrinters.isEmpty()) return linkError.isEmpty() ? note("No printers to connect") : void();
+        if (!linkError.isEmpty()) lines.append({"Couldn’t list printers: " + linkError, {}});
+        if (linkPrinters.isEmpty()) return linkError.isEmpty() ? note("No printers to connect") : show();
         static const QMap<QString, QString> labels{
             {LinkStatus::Connected, "Connected"},
             {LinkStatus::Standby, "Standby"},
@@ -544,12 +651,19 @@ private:
         for (const auto &value : std::as_const(linkPrinters)) {
             const auto printer = value.toObject();
             const auto state = printer.value("state").toString();
-            auto *action = linkMenu->addAction(QString("%1 — %2").arg(printer.value("name").toString(), labels.value(state, state)));
-            action->setEnabled(false);
+            auto label = labels.value(state, state);
+            if (printer.contains("retry_at")) {
+                const auto seconds = std::max<qint64>(0,
+                    (printer.value("retry_at").toInteger() - QDateTime::currentMSecsSinceEpoch() + 999) / 1000);
+                label += seconds == 0 ? QString(", retrying…")
+                    : seconds < 60 ? QString(", retry in %1s").arg(seconds)
+                    : QString(", retry in %1m").arg((seconds + 59) / 60);
+            }
             auto detail = printer.value("detail").toString();
             if (state == LinkStatus::Standby) detail = "Another Mirdain Forward is this printer’s connection; this one takes over if it stops.";
-            if (!detail.isEmpty()) action->setToolTip(detail);
+            lines.append({QString("%1 — %2").arg(printer.value("name").toString(), label), detail});
         }
+        show();
     }
 
     // Each conversation's latest run, newest first.
@@ -624,14 +738,14 @@ private:
     QHttpServer server;
     QNetworkAccessManager network;
     QMenu menu;
-    // Forward's own pages: setup, Preferences and Organization.
+    // Forward's own pages: setup and Organization.
     ForwardWindow forwardWindow;
     AppConfig config;
     OrganizationPrinters organizationPrinters;
     QSystemTrayIcon tray;
     Notifications notifications{tray, [this] { return preferences.notificationsEnabled(); }};
     AppUpdater updater{menu};
-    AppPreferences preferences{config, updater, menu, [this] { forwardWindow.show(forwardPage("/preferences")); }};
+    AppPreferences preferences{config, updater};
     Account account{config, network, FORWARD_API_URL};
     SetupServer setup{server, config, preferences, account, organizationPrinters, SlicerUrl};
     QMenu *activity;

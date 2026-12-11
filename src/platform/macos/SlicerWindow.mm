@@ -76,6 +76,11 @@ static constexpr CGFloat HeaderHeight = 51;
 }
 
 // The key window is the one the user works in; it resigns key when Forward isn't the active app.
+- (bool)shown
+{
+    return _window.isVisible && !_window.isMiniaturized && !NSApp.hidden;
+}
+
 - (bool)visible
 {
     return _window.isVisible && !_window.isMiniaturized && !NSApp.hidden && _window.isKeyWindow;
@@ -132,6 +137,11 @@ static constexpr CGFloat HeaderHeight = 51;
     _webView.navigationDelegate = self;
     _webView.UIDelegate = self;
     _webView.allowsBackForwardNavigationGestures = YES;
+#ifdef FORWARD_WEB_INSPECTOR
+    // Safari's Develop menu can attach, and right-click offers Inspect Element.
+    if (@available(macOS 13.3, *)) _webView.inspectable = YES;
+    [_webView.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+#endif
 
     const auto screen = NSScreen.mainScreen.visibleFrame;
     const auto size = NSMakeSize(MIN(1440, screen.size.width * 0.9), MIN(900, screen.size.height * 0.9));
@@ -486,6 +496,10 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
         embed.navigationDelegate = self;
         embed.UIDelegate = self;
         embed.allowsBackForwardNavigationGestures = YES;
+#ifdef FORWARD_WEB_INSPECTOR
+        if (@available(macOS 13.3, *)) embed.inspectable = YES;
+        [embed.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+#endif
         embed.hidden = YES;
         [_webView addSubview:embed];
         _embeds[key] = embed;
@@ -652,7 +666,7 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
         replyHandler(@{@"status": @200, @"body": @{}}, nil);
         return;
     }
-    // Closes the window, as from Forward's Preferences page; Forward keeps running in the menu bar.
+    // Closes the window, as from the page's caption button; Forward keeps running in the menu bar.
     if ([method isEqualToString:@"close"]) {
         [_window performClose:nil];
         replyHandler(@{@"status": @200, @"body": @{}}, nil);
@@ -691,6 +705,7 @@ void SlicerWindow::showPage(const QUrl &page) { [impl->controller showURL:page.t
 bool SlicerWindow::showingSlicer() const { return [impl->controller showingSlicer]; }
 
 bool SlicerWindow::visible() const { return [impl->controller visible]; }
+bool SlicerWindow::shown() const { return [impl->controller shown]; }
 
 void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 {

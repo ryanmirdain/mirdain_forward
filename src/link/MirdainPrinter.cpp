@@ -10,10 +10,44 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QTimer>
 
 #include <stdexcept>
 
 static constexpr qint64 startTimeoutMs = 2 * 60 * 1000;
+// A send that fails in a way that allows it (see PrinterSendJob::failed) is tried this many times
+// in all, this long apart.
+static constexpr int maxSendAttempts = 3;
+static constexpr int sendRetryMs = 5000;
+
+// The printer's current error as mirdain_server's PrinterTaskError, without fatal; empty when
+// it reports none. Bambu's print_error and HMS codes go out as 8-digit hex, as
+// mirdain_printer_client sends them; other printers' errors are messages.
+static QJsonObject printerError(const QJsonObject &status, bool bambu)
+{
+    const auto errors = status.value("errors").toObject();
+    const auto printError = errors.value("print_error");
+    const auto hex = [](const QJsonValue &value) {
+        return QString("%1").arg(quint32(value.toDouble()), 8, 16, QChar('0')).toUpper();
+    };
+    QJsonObject error;
+    if (bambu) {
+        QStringList hms;
+        for (const auto &item : errors.value("hms").toArray())
+            hms << hex(item.toObject().value("attr")) + hex(item.toObject().value("code"));
+        hms.sort();
+        hms.removeDuplicates();
+        const bool coded = printError.toDouble() != 0;
+        if (!coded && hms.isEmpty()) return {};
+        error.insert("code", coded ? QJsonValue(hex(printError)) : QJsonValue(QJsonValue::Null));
+        error.insert("hms", QJsonArray::fromStringList(hms));
+    } else if (printError.isString() && !printError.toString().isEmpty()) {
+        error.insert("message", printError);
+    } else if (printError.toDouble() != 0) {
+        error.insert("message", QString("The printer reports error %1.").arg(printError.toDouble()));
+    }
+    return error;
+}
 
 static bool running(const QJsonObject &status)
 {
@@ -30,7 +64,7 @@ MirdainPrinter::MirdainPrinter(const QString &printerId, const QJsonObject &conn
         if (state == State::Sending) notify(LinkStatus::Task::Sending, progress.message,
             progress.total > 0 ? double(progress.sent) / progress.total : -1);
     });
-    connect(sender.get(), &PrinterSender::failed, this, [this](const QString &message) { finish("failed", message); });
+    connect(sender.get(), &PrinterSender::failed, this, &MirdainPrinter::sendFailed);
 }
 
 // Six hex digits of the task's ID, at the start of the uploaded file's name.
@@ -89,14 +123,25 @@ void MirdainPrinter::update()
         else if (sentAt.isValid() && sentAt.elapsed() > startTimeoutMs)
             finish("failed", "The printer accepted the file but didn’t start printing it.");
         break;
-    case State::Printing:
-        if (!active) finish(cancelling ? "cancelled" : printerState == "FAILED" ? "failed" : "complete",
-            status.value("error").toString());
-        else if (!sender->jobMatches(job, token(task))) {
+    case State::Printing: {
+        const auto error = printerError(status, connection.value("protocol").toString() == "bambu_lan");
+        if (!active) {
+            const bool failed = !cancelling && printerState == "FAILED";
+            finish(cancelling ? "cancelled" : failed ? "failed" : "complete", status.value("error").toString(),
+                failed ? (error.isEmpty() ? reportedError : error) : QJsonObject());
+        } else if (!sender->jobMatches(job, token(task))) {
             finish("failed", "The printer started another job.");
             state = State::Busy;  // Not Idle, so finish doesn't look for the next task yet.
+        } else if (!error.isEmpty() && error != reportedError) {
+            // Reported to the task's log as it appears; the task's status stays as it is.
+            reportedError = error;
+            auto body = error;
+            body.insert("fatal", false);
+            api("POST", "/tasks/" + task.value("id").toString() + "/update", {{"print_error", body}},
+                [](int, const QJsonDocument &) {});
         }
         break;
+    }
     case State::Busy:
         if (!active) enterIdle();
         break;
@@ -159,7 +204,7 @@ void MirdainPrinter::send(const QJsonObject &claimed)
                     return;
                 }
                 const bool native = sender->fileFormat() == PrinterFile::Format::Gcode3mf;
-                PrinterFile file;
+                file = {};
                 try {
                     if (filename.endsWith(".gcode.3mf")) file = plateFile(reply->readAll(), filename, native);
                     else if (native) throw std::runtime_error("This printer needs a .gcode.3mf slice.");
@@ -174,20 +219,49 @@ void MirdainPrinter::send(const QJsonObject &claimed)
                 }
                 file.jobToken = token(task);
                 file.filename = file.jobToken + "-" + file.filename;
-                sender->send(std::move(file), connection);
+                sendAttempts = 0;
+                sendFile();
             });
         });
 }
 
-// Ends the in-progress task with status, and its reason as the task's error.
-void MirdainPrinter::finish(const QString &status, const QString &reason)
+void MirdainPrinter::sendFile()
+{
+    ++sendAttempts;
+    sender->send(file, connection);
+}
+
+void MirdainPrinter::sendFailed(const QString &message, bool retry)
+{
+    if (!retry || sendAttempts >= maxSendAttempts) {
+        finish("failed", message);
+        return;
+    }
+    qWarning().noquote() << "Task" << task.value("id").toString() << "send failed, retrying:" << message;
+    notify(LinkStatus::Task::Sending, QString("%1 Retrying (%2 of %3)…").arg(message).arg(sendAttempts + 1).arg(maxSendAttempts));
+    QTimer::singleShot(sendRetryMs, this, [this, id = task.value("id").toString()] {
+        // The task may have ended meanwhile (cancelled through Mirdain).
+        if (state == State::Sending && task.value("id").toString() == id) sendFile();
+    });
+}
+
+// Ends the in-progress task with status, and its reason and the printer's error (see
+// printerError) as the task's error, fatal when the task failed.
+void MirdainPrinter::finish(const QString &status, const QString &reason, const QJsonObject &error)
 {
     const auto id = task.value("id").toString();
     qInfo().noquote() << "Task" << id << status << (reason.isEmpty() ? QString() : "- " + reason);
     notify(status, reason);
     QJsonObject body{{"status", status}};
-    if (!reason.isEmpty()) body.insert("print_error", QJsonObject{{"message", reason}});
+    if (!reason.isEmpty() || !error.isEmpty()) {
+        auto printError = error;
+        if (!reason.isEmpty()) printError.insert("message", reason);
+        printError.insert("fatal", status == "failed");
+        body.insert("print_error", printError);
+    }
     task = {};
+    reportedError = {};
+    file = {};
     cancelling = false;
     state = State::Idle;
     api("POST", "/tasks/" + id + "/update", body, [this](int, const QJsonDocument &) {

@@ -22,7 +22,6 @@
 .switch:focus-visible { outline: 2px solid var(--pink); outline-offset: 3px; }
 .switch:disabled { opacity: .4; cursor: default; }
 
-.forward-step-actions .onboarding-saved { margin: 0; color: var(--muted); font-size: 14px; }
 
 .onboarding-waiting { display: flex; align-items: center; gap: 12px; }
 .onboarding-spinner { flex: none; width: 18px; height: 18px; border: 2px solid var(--line-strong); border-top-color: var(--pink); border-radius: 50%; animation: onboarding-spin .8s linear infinite; }

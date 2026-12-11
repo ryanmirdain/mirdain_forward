@@ -3,27 +3,24 @@ import { SelectPicker } from './components/SelectPicker'
 import { chooseOrganization, loadOrganizations, loadState, openStartupSettings, openSlicer, savePreferences, signOut, startSignIn, type AppState, type Membership } from './lib/forward'
 import { stepTransition } from './lib/step-transition'
 
-// Forward opens #/organization and #/preferences from its menu bar; anything else is onboarding,
+// Forward opens #/organization from its menu bar; anything else is onboarding,
 // which only signs Forward in and chooses its organization. Printers are added in the web slicer:
 // onboarding ends on Setup complete, which opens the slicer on its Add Printer tab or just opens it.
-type Route = 'onboarding' | 'organization' | 'preferences'
+type Route = 'onboarding' | 'organization'
 type Step = 'preferences' | 'sign-in' | 'organization' | 'ready'
 const labels: Partial<Record<Step, string>> = { preferences: 'Preferences', 'sign-in': 'Sign in', organization: 'Organization' }
 // The steps each route counts in its progress; Ready sits after them.
 const routeSteps: Record<Route, Step[]> = {
   onboarding: ['preferences', 'sign-in', 'organization'],
   organization: [],
-  preferences: [],
 }
 
 function currentRoute(): Route {
-  const routes: Record<string, Route> = { '#/organization': 'organization', '#/preferences': 'preferences' }
-  return routes[location.hash] ?? 'onboarding'
+  return location.hash === '#/organization' ? 'organization' : 'onboarding'
 }
 
 // The first step the route still needs, given what Forward already has.
 function nextStep(state: AppState, route: Route): Step {
-  if (route === 'preferences') return 'preferences'
   if (route === 'onboarding' && !state.preferences.saved) return 'preferences'
   if (!state.signedIn) return 'sign-in'
   if (!state.organization || route === 'organization') return 'organization'
@@ -119,8 +116,7 @@ export function App() {
     const index = steps.indexOf(step)
     content = <section className="forward-setup" aria-label="Set up Mirdain Forward">
       <div className="forward-step-content">
-        {step === 'preferences' && <PreferencesStep state={state} standalone={route === 'preferences'}
-          onDone={updated => route === 'preferences' ? setState(updated) : advance(updated, 'preferences')} />}
+        {step === 'preferences' && <PreferencesStep state={state} onDone={updated => advance(updated, 'preferences')} />}
         {step === 'sign-in' && <SignInStep state={state} onState={setState} onDone={updated => advance(updated, 'sign-in')} />}
         {step === 'organization' && <OrganizationStep state={state} onDone={updated => advance(updated, 'organization')} />}
         {step === 'ready' && <ReadyStep state={state} onboarding={route === 'onboarding'} />}
@@ -157,35 +153,33 @@ function Toggle({ id, label, description, checked, disabled, onChange, children 
   </div>
 }
 
-// The first onboarding step, and the whole page for Preferences… in the menu (standalone).
-function PreferencesStep({ state, standalone, onDone }: { state: AppState; standalone: boolean; onDone: (state: AppState) => void }) {
+// The first onboarding step. Later the web slicer's Settings tab changes these, with Link and
+// quitting on close too.
+function PreferencesStep({ state, onDone }: { state: AppState; onDone: (state: AppState) => void }) {
   const heading = useFocusedHeading()
   const preferences = state.preferences
   // Forward launches at sign-in and notifies by default for new installs.
   const [launch, setLaunch] = useState(preferences.saved ? preferences.launchAtSignIn : preferences.launchSupported)
   const [notify, setNotify] = useState(preferences.saved ? preferences.notifications : true)
   const [updates, setUpdates] = useState(preferences.saved ? preferences.updates : preferences.updatesAvailable)
-  const [quitOnClose, setQuitOnClose] = useState(preferences.quitOnClose)
-  const [runLink, setRunLink] = useState(preferences.runLink)
-  const [saved, setSaved] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [needsApproval, setNeedsApproval] = useState(false)
   async function save() {
-    setPending(true); setError(''); setSaved(false)
+    setPending(true); setError('')
     try {
-      const updated = await savePreferences({ launchAtSignIn: launch, notifications: notify, updates, quitOnClose, runLink })
+      const updated = await savePreferences({ launchAtSignIn: launch, notifications: notify, updates,
+        quitOnClose: preferences.quitOnClose, runLink: preferences.runLink, powerSaving: preferences.powerSaving })
       // macOS asks the user to approve login items in System Settings before they run.
       if (updated.preferences.launchNeedsApproval && !needsApproval) { setNeedsApproval(true); return }
-      setSaved(standalone)
       onDone(updated)
     } catch (value) { setError((value as Error).message) }
     finally { setPending(false) }
   }
   return <form onSubmit={event => { event.preventDefault(); void save() }}>
-    <div className="forward-heading"><h2 ref={heading} tabIndex={-1}>{standalone ? 'Preferences.' : 'Welcome to Forward.'}</h2>
+    <div className="forward-heading"><h2 ref={heading} tabIndex={-1}>Welcome to Forward.</h2>
     </div>
-    {!standalone && <p>Forward is Mirdain’s slicer for this computer. It sends your sliced plates straight to printers on your network.</p>}
+    <p>Forward is Mirdain’s slicer for this computer. It sends your sliced plates straight to printers on your network.</p>
     <div className="onboarding-toggles">
       <Toggle id="launch" label="Launch at sign-in" checked={launch} disabled={!preferences.launchSupported} onChange={setLaunch}
         description={preferences.launchSupported ? 'Keep Forward running so the slicer can always reach your printers.' : 'Automatic startup requires macOS 13 or later, or Windows.'}>
@@ -193,17 +187,12 @@ function PreferencesStep({ state, standalone, onDone }: { state: AppState; stand
       </Toggle>
       <Toggle id="notifications" label="Notifications" checked={notify} onChange={setNotify}
         description="Show Forward’s notifications: prints on printers connected here, Gwaith runs, and saves to USB." />
-      {standalone && <Toggle id="link" label="Connect printers to Mirdain" checked={runLink} onChange={setRunLink}
-        description="Run Mirdain Forward Link in the background so your organization’s printers on this network take prints and commands from Mirdain." />}
       <Toggle id="updates" label="Automatically check for updates" checked={updates} disabled={!preferences.updatesAvailable} onChange={setUpdates}
         description={preferences.updatesAvailable ? 'Check for new versions in the background. You choose when to install.' : 'Updates are unavailable in this build or installation.'} />
-      {standalone && <Toggle id="quit-on-close" label="Quit when the window closes" checked={quitOnClose} onChange={setQuitOnClose}
-        description="Close Forward completely along with its window. The web slicer in your browser can’t send to printers while Forward is closed." />}
     </div>
     {error && <div className="forward-setup-error" role="alert"><p>{error}</p></div>}
     <div className="forward-step-actions">
-      {saved && <p className="onboarding-saved" role="status">Preferences saved.</p>}
-      <button className="button" disabled={pending}>{pending ? 'Saving…' : standalone ? 'Save preferences' : <>Continue<span aria-hidden="true">→</span></>}</button>
+      <button className="button" disabled={pending}>{pending ? 'Saving…' : <>Continue<span aria-hidden="true">→</span></>}</button>
     </div>
   </form>
 }

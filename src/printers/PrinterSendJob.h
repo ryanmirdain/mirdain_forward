@@ -21,7 +21,10 @@ public:
 signals:
     void progress(const SendProgress &progress);
     void completed();
-    void failed(const QString &message);
+    // retry: nothing was started on the printer, so sending the same file again is safe and may
+    // work (an interrupted upload). A failure after the start command was sent never retries, as
+    // the printer may print it twice.
+    void failed(const QString &message, bool retry = false);
 
 protected:
     bool autoLevelBed;

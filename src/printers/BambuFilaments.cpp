@@ -99,7 +99,11 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
             {"extruder", extruder}};
     };
     const auto hex = [](const QJsonValue &value) { return value.toString().toULongLong(nullptr, 16); };
-    const bool p1 = model == "Bambu Lab P1P" || model == "Bambu Lab P1S";
+    // Every spool on a single-nozzle printer feeds extruder 0, whatever the AMS info bits say:
+    // P1S firmware can report them as unassigned (0xE), which no slice filament would match.
+    static const QSet<QString> singleNozzle{"Bambu Lab A1", "Bambu Lab A1 mini", "Bambu Lab H2S",
+        "Bambu Lab P1P", "Bambu Lab P1S", "Bambu Lab P2S", "Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E"};
+    const bool single = singleNozzle.contains(model);
     QList<QJsonObject> result;
 
     const auto amsReport = inventory.value("ams").toObject();
@@ -110,11 +114,11 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
         const auto info = hex(ams.value("info"));
         // Bambu encodes AMS type in bits 0..3 and extruder in bits 8..11.
         QJsonValue extruder = QJsonValue::Null;
-        if (hasInfo) {
+        if (single) {
+            extruder = 0;
+        } else if (hasInfo) {
             const int bits = (info >> 8) & 0xF;
             if (bits != 0xE && bits != 0xF) extruder = bits; // Shared/switchable or disconnected otherwise.
-        } else if (p1 || model == "Bambu Lab X1C") {
-            extruder = 0;
         }
         const int amsType = hasInfo ? int(info & 0xF) : 1;
         // AMS HT IDs start at 128; mixed AMS Lite uses separate presence bits.
@@ -133,7 +137,8 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
             }
             filaments.append(filament(tray, extruder));
         }
-        result.append({{"id", QString::number(amsId)}, {"ams_type", amsType}, {"filaments", filaments}});
+        // The unit's extruder too, so an AMS with no spools still shows which extruder it feeds.
+        result.append({{"id", QString::number(amsId)}, {"ams_type", amsType}, {"extruder", extruder}, {"filaments", filaments}});
     }
 
     QJsonArray external;
@@ -142,7 +147,7 @@ QJsonArray BambuFilaments::units(const QJsonObject &inventory, const QString &mo
             const auto tray = entry.toObject();
             if (tray.value("tray_type").toString().isEmpty()) continue;
             const auto id = idString(tray.value("id"));
-            external.append(filament(tray, p1 ? QJsonValue(0)
+            external.append(filament(tray, single ? QJsonValue(0)
                 : id == "255" ? QJsonValue(0) : id == "254" ? QJsonValue(1) : QJsonValue(QJsonValue::Null)));
         }
     } else {
@@ -261,7 +266,18 @@ BambuAmsMapping BambuFilaments::resolve(const QByteArray &bindingsJson, const QJ
             }
         }
         if (match == spools.end()) {
-            // No loaded spool matches: trust the plate's own layout, filament N on tray N.
+            // No loaded spool matches: trust the plate's own layout, filament N on tray N, but only
+            // onto a loaded tray. A P1S sent to an empty tray heats up, then waits for it forever.
+            const bool loaded = std::any_of(spools.begin(), spools.end(), [index](const auto &slot) {
+                const auto id = slot.first.value("id");
+                return !id.isNull() && id.toString().toInt() == index / 4
+                    && slot.second.value("slot_id").toString().toInt() == index % 4;
+            });
+            if (useAms && !loaded)
+                throw std::runtime_error(QString("Filament %1 (%2 %3): no loaded spool matches it, and AMS %4 slot %5 "
+                    "is empty. Load it, or set the printer's spools in Mirdain to what is loaded.")
+                    .arg(index + 1).arg(type.isEmpty() ? material : type, color.isEmpty() ? "any color" : color)
+                    .arg(index / 4 + 1).arg(index % 4 + 1).toStdString());
             mapping[index] = index;
             mapping2[index] = QJsonObject{{"ams_id", index / 4}, {"slot_id", index % 4}};
             continue;

@@ -542,6 +542,7 @@ void SlicerWindow::load(const QUrl &target)
 bool SlicerWindow::showingSlicer() const { return isSlicerHost(url, impl->current.host()); }
 
 bool SlicerWindow::visible() const { return !impl->window.hidden() && impl->window.isActiveWindow(); }
+bool SlicerWindow::shown() const { return !impl->window.hidden(); }
 
 void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 {
