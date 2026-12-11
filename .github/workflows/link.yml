@@ -42,8 +42,10 @@ jobs:
             cpu: x86_64
             qt-host: linux
             qt-arch: linux_gcc_64
-          # Raspberry Pi and other ARM print farm computers.
-          - runner: ubuntu-22.04-arm
+          # Raspberry Pi and other ARM print farm computers. Qt's prebuilt arm64 binaries need
+          # glibc 2.38 (Ubuntu 24.04), so this runner is newer, and the Qt libraries the package
+          # ships need it on the computer too: Raspberry Pi OS Trixie, not Bookworm.
+          - runner: ubuntu-24.04-arm
             platform: linux
             cpu: arm64
             qt-host: linux_arm64
