@@ -68,7 +68,12 @@ jobs:
 
       - name: Install build tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev pkg-config nasm
+
+      - name: Install NASM
+        # FFmpeg's x86 assembly; Apple silicon builds use its Arm assembly, which needs none.
+        if: runner.os == 'macOS' && matrix.cpu == 'x86_64'
+        run: brew install nasm
 
       - name: Install Qt
         uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730 # v4.3.1
@@ -99,6 +104,38 @@ jobs:
           cmake --build build-deps/qtmqtt-build --parallel
           cmake --install build-deps/qtmqtt-build
 
+      - name: Build FFmpeg
+        # For RTSP cameras (RtspCamera.cpp): a static FFmpeg with only the RTSP demuxer, H.264,
+        # HEVC and MJPEG decoders and the MJPEG encoder, linked into forward_link, so the package
+        # ships no FFmpeg libraries and doesn't depend on the computer's. RTSPS (Bambu) uses
+        # OpenSSL, which needs version3: FFmpeg is then LGPL-3.0, which GPL-3.0 Link can include.
+        shell: bash
+        env:
+          FFMPEG_VERSION: '9.0.2'
+          FFMPEG_SHA256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+          # Link's macOS baseline (CMAKE_OSX_DEPLOYMENT_TARGET in CMakeLists.txt).
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+        run: |
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o build-deps/ffmpeg.tar.xz
+          echo "${FFMPEG_SHA256}  build-deps/ffmpeg.tar.xz" | shasum -a 256 -c -
+          tar -C build-deps -xJf build-deps/ffmpeg.tar.xz
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig"
+          fi
+          cd "build-deps/ffmpeg-${FFMPEG_VERSION}"
+          ./configure --prefix="${GITHUB_WORKSPACE}/build-deps/ffmpeg" \
+            --enable-static --disable-shared --enable-pic \
+            --disable-programs --disable-doc --disable-autodetect --disable-everything \
+            --enable-version3 --enable-openssl --enable-network \
+            --disable-avdevice --disable-avfilter --disable-swresample \
+            --enable-protocol=tcp,udp,rtp,tls,http \
+            --enable-demuxer=rtsp,rtp,sdp \
+            --enable-parser=h264,hevc,mjpeg \
+            --enable-decoder=h264,hevc,mjpeg \
+            --enable-encoder=mjpeg
+          make -j"$(getconf _NPROCESSORS_ONLN)" install
+          cp COPYING.LGPLv3 "${GITHUB_WORKSPACE}/FFmpeg-LICENSE"
+
       - name: Configure
         shell: bash
         run: |
@@ -106,13 +143,15 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             openssl_root=(-DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)")
           fi
-          # FFmpeg is left out (no RTSP cameras), so the package needs no FFmpeg libraries.
+          # A static-only FFmpeg's .pc files list what its libraries need (OpenSSL, libm) in Libs.
+          PKG_CONFIG_PATH="${GITHUB_WORKSPACE}/build-deps/ffmpeg/lib/pkgconfig" \
           cmake -G Ninja -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
             -DFORWARD_LINK_ONLY=ON \
-            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
             "${openssl_root[@]}"
+          # CMake only warns without FFmpeg; Link must have RTSP cameras.
+          grep -q '^FFMPEG_FOUND:INTERNAL=1' build/CMakeCache.txt
 
       - name: Build
         run: cmake --build build --parallel
@@ -123,7 +162,7 @@ jobs:
           cp build-deps/qtmqtt/LICENSES/GPL-3.0-only.txt QtMqtt-LICENSE
           cp build/_deps/miniz-src/LICENSE miniz-LICENSE
           packaging/link/package.sh build "${QT_ROOT_DIR}" "forward_link-${{ matrix.platform }}-${{ matrix.cpu }}" \
-            LICENSE QtMqtt-LICENSE miniz-LICENSE packaging/OpenSSL-LICENSE.txt
+            LICENSE QtMqtt-LICENSE miniz-LICENSE FFmpeg-LICENSE packaging/OpenSSL-LICENSE.txt
 
       - name: Check that it runs
         shell: bash

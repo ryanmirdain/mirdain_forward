@@ -273,8 +273,10 @@ forward_link --api-url http://localhost:8000
 To build Link alone, without the app, its pages, npm, Widgets or HttpServer, configure with
 `-DFORWARD_LINK_ONLY=ON` and package it with `packaging/link/package.sh`, which bundles the Qt
 libraries and TLS plugins it loads into a tarball in `dist/`. The `Build Link` workflow
-(`.github/workflows/link.yml`) does this for Linux (x86_64, arm64) and macOS (arm64, x86_64),
-without FFmpeg, so Link there shows no RTSP cameras.
+(`.github/workflows/link.yml`) does this for Linux (x86_64, arm64) and macOS (arm64, x86_64).
+For RTSP cameras it first builds a static FFmpeg with only the RTSP demuxer, the H.264, HEVC and
+MJPEG decoders and the MJPEG encoder (LGPL-3.0, for OpenSSL's RTSPS), and links it into
+`forward_link`: the package ships no FFmpeg libraries and needs none on the computer.
 
 ```bash
 cmake -S . -B build-link -DFORWARD_LINK_ONLY=ON -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"

@@ -1,6 +1,7 @@
 #include "link/LinkConsole.h"
 #include "link/LinkStatus.h"
 
+#include <QThread>
 #include <QUrl>
 
 #include <algorithm>
@@ -168,9 +169,17 @@ LinkConsole::~LinkConsole()
     render();
 }
 
-void LinkConsole::handleMessage(QtMsgType type, const QMessageLogContext &, const QString &text)
+void LinkConsole::handleMessage(QtMsgType type, const QMessageLogContext &context, const QString &text)
 {
     if (type == QtDebugMsg || !console) return;
+    // Qt also logs from its own threads (HTTP, TLS, QtConcurrent work), but the console's logs and
+    // timers belong to the main thread: hand those messages to it.
+    if (QThread::currentThread() != console->thread()) {
+        // A fatal message aborts before the main thread could show it.
+        if (type == QtFatalMsg) return previousHandler(type, context, text);
+        QMetaObject::invokeMethod(console, [type, text] { console->log(type, text); }, Qt::QueuedConnection);
+        return;
+    }
     console->log(type, text);
 }
 
