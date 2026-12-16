@@ -125,6 +125,10 @@ async fn main() {
     let options = Options::parse();
     #[cfg(target_os = "linux")]
     if options.update {
+        if unsafe { libc::getuid() } == 0 {
+            critical!("Run --update as the user Link was installed as, without sudo: it asks for sudo itself.");
+            exit(1);
+        }
         exit(update::run().await);
     }
     let api_url = options.api_url.clone();

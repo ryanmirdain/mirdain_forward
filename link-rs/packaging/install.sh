@@ -21,7 +21,8 @@ main() {
     # The same feed mirdain_link --update reads, so both install the same release.
     local feed="https://mirdainsystems.com/forward/updates/link-linux-$arch.xml"
     local folder="${XDG_DATA_HOME:-$HOME/.local/share}/mirdain-forward-link"
-    local work xml url length version
+    local xml url length version
+    # Not local: the EXIT trap runs after main has returned.
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
 

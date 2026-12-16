@@ -375,36 +375,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mirdain_link"
-version = "0.2.0"
-dependencies = [
- "base64",
- "bytes",
- "chrono",
- "clap",
- "futures-util",
- "gethostname",
- "if-addrs",
- "libc",
- "md-5",
- "regex",
- "reqwest",
- "ring",
- "rumqttc",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "terminal_size",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "uuid",
- "windows-sys 0.101.0",
- "zip",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -938,6 +908,36 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mirdain_link"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures-util",
+ "gethostname",
+ "if-addrs",
+ "libc",
+ "md-5",
+ "regex",
+ "reqwest",
+ "ring",
+ "rumqttc",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "terminal_size",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zip",
 ]
 
 [[package]]
