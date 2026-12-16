@@ -64,7 +64,7 @@ configure=(
 )
 cd "$work/ffmpeg-$version"
 ./configure "${configure[@]}"
-make -j"$(getconf _NPROCESSORS_ONLN)" ffmpeg
+make -j"$(getconf _NPROCESSORS_ONLN)" "$exe"
 cp "$exe" "$out/$exe"
 strip "$out/$exe"
 if [[ $(uname) == Darwin ]]; then codesign --force --sign - "$out/$exe"; fi
