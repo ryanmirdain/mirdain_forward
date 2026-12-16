@@ -1,10 +1,10 @@
 [Setup]
 AppId={{AF501088-29DC-47C4-921B-E82FB9BC40D9}
-AppName=Mirdain Forward
+AppName=Mirdain Slicer
 AppVersion=@PROJECT_VERSION@
 AppPublisher=Mirdain Systems
 DefaultDirName={localappdata}\Programs\Mirdain Forward
-DefaultGroupName=Mirdain Forward
+DefaultGroupName=Mirdain Slicer
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -22,7 +22,7 @@ DisableWelcomePage=yes
 DisableDirPage=yes
 DisableReadyPage=yes
 OutputDir=@CMAKE_CURRENT_SOURCE_DIR@/dist
-OutputBaseFilename=mirdain_forward-windows-x64-setup
+OutputBaseFilename=mirdain_slicer-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 ChangesAssociations=yes
@@ -36,8 +36,12 @@ SignedUninstaller=yes
 [Files]
 Source: "@CMAKE_CURRENT_BINARY_DIR@/Release/*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+; Link was forward_link.exe before 1.8.0.
+Type: files; Name: "{app}\forward_link.exe"
+
 [Icons]
-Name: "{group}\Mirdain Forward"; Filename: "{app}\mirdain_forward.exe"
+Name: "{group}\Mirdain Slicer"; Filename: "{app}\mirdain_forward.exe"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Mirdain Systems\Mirdain Forward"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
@@ -60,7 +64,7 @@ Root: HKCU; Subkey: "Software\Classes\MirdainForward.GwaithPrinters"; Flags: uni
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Mirdain Forward"; ValueData: """{app}\mirdain_forward.exe"""; Check: StartupEnabled
 
 [Run]
-Filename: "{app}\mirdain_forward.exe"; Description: "Launch Mirdain Forward"; Flags: nowait postinstall
+Filename: "{app}\mirdain_forward.exe"; Description: "Launch Mirdain Slicer"; Flags: nowait postinstall
 
 [Code]
 function StartupEnabled: Boolean;
@@ -75,7 +79,7 @@ procedure StopForward;
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM mirdain_forward.exe /IM forward_link.exe', '', SW_HIDE,
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM mirdain_forward.exe /IM mirdain_link.exe /IM forward_link.exe', '', SW_HIDE,
     ewWaitUntilTerminated, ResultCode);
   // Termination finishes after taskkill returns; give Windows a moment to release the files.
   Sleep(1000);

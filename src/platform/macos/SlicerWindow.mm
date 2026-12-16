@@ -28,6 +28,9 @@ static void openExternally(NSURL *url)
 // The slicer's header is this tall; the traffic lights are centered in it.
 static constexpr CGFloat HeaderHeight = 51;
 
+// The slicer's dark page background (--ink), shown before the page paints.
+static NSColor *pageBackground() { return [NSColor colorWithSRGBRed:0x01 / 255.0 green:0x03 / 255.0 blue:0x05 / 255.0 alpha:1]; }
+
 @implementation SlicerController {
     SlicerWindow::Impl *_impl;
     NSWindow *_window;
@@ -50,6 +53,10 @@ static constexpr CGFloat HeaderHeight = 51;
     bool _reportBugAvailable;
     // The window's frame before full screen, which leaving full screen zooms back to.
     NSRect _windowedFrame;
+    // The latest main-frame load failed (offline at login, after sleep): it retries with backoff,
+    // and showing the window retries at once. _failures counts failures since the last success.
+    bool _loadFailed;
+    NSUInteger _failures;
     // The page's web view tabs: native web views over the slicer, by the page's id for each.
     NSMutableDictionary<NSString *, WKWebView *> *_embeds;
     // Downloads started in web view tabs, and the temporary file each model among them saves to,
@@ -107,6 +114,7 @@ static constexpr CGFloat HeaderHeight = 51;
 - (void)show
 {
     if (!_window) [self createWindow:_impl->url.toNSURL()];
+    else if (_loadFailed) [self load:_requestedURL];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -137,6 +145,8 @@ static constexpr CGFloat HeaderHeight = 51;
     _webView.navigationDelegate = self;
     _webView.UIDelegate = self;
     _webView.allowsBackForwardNavigationGestures = YES;
+    // Without this, the window shows white until the page paints, or for good if its load fails.
+    [_webView setValue:@NO forKey:@"drawsBackground"];
 #ifdef FORWARD_WEB_INSPECTOR
     // Safari's Develop menu can attach, and right-click offers Inspect Element.
     if (@available(macOS 13.3, *)) _webView.inspectable = YES;
@@ -154,6 +164,7 @@ static constexpr CGFloat HeaderHeight = 51;
     _window.titlebarAppearsTransparent = YES;
     _window.titleVisibility = NSWindowTitleHidden;
     _window.releasedWhenClosed = NO;
+    _window.backgroundColor = pageBackground();
     _window.contentMinSize = NSMakeSize(800, 560);
     _window.contentView = _webView;
     _window.delegate = self;
@@ -254,9 +265,46 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
     [self load:webView.URL ?: _requestedURL];
 }
 
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation
+{
+    if (webView != _webView) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retryLoad) object:nil];
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    [self mainFrameLoad:webView failedWith:error];
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error
+{
+    [self mainFrameLoad:webView failedWith:error];
+}
+
+- (void)mainFrameLoad:(WKWebView *)webView failedWith:(NSError *)error
+{
+    if (webView != _webView) return;
+    // A newer navigation replaced this one, or the response became a download
+    // (WebKitErrorFrameLoadInterruptedByPolicyChange): neither leaves the window empty.
+    if (([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled)
+        || ([error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102))
+        return;
+    _loadFailed = true;
+    const NSTimeInterval delay = MIN(30, 1 << MIN(_failures + 1, 5));
+    ++_failures;
+    [self performSelector:@selector(retryLoad) withObject:nil afterDelay:delay];
+}
+
+- (void)retryLoad
+{
+    if (_loadFailed) [self load:_requestedURL];
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation
 {
     if (webView != _webView) return;
+    _loadFailed = false;
+    _failures = 0;
     if (_window.styleMask & NSWindowStyleMaskFullScreen) [self setFullScreen:true];
 }
 
@@ -306,6 +354,19 @@ static constexpr NSTimeInterval ZoomDuration = 0.4;
 {
     NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new Event('%@'))", name];
     [_webView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)clearData:(void (^)())done
+{
+    [self closeEmbeds];
+    if (_window.visible) [_window close];
+    _loadFailed = false;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(retryLoad) object:nil];
+    // Off the slicer, so showSlicer loads it fresh for the next account.
+    if (_webView) [self load:[NSURL URLWithString:@"about:blank"]];
+    // Forward's own window shares this store.
+    [WKWebsiteDataStore.defaultDataStore removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes
+        modifiedSince:NSDate.distantPast completionHandler:done];
 }
 
 - (void)load:(NSURL *)url
@@ -716,6 +777,8 @@ void SlicerWindow::setSlicerUrl(const QUrl &slicer)
 }
 
 void SlicerWindow::accountChanged() { [impl->controller dispatchEvent:@"mirdainforwardaccount"]; }
+
+void SlicerWindow::clearData(std::function<void()> done) { [impl->controller clearData:^{ done(); }]; }
 
 bool SlicerWindow::evaluate(const QString &script) { return [impl->controller evaluate:script.toNSString()]; }
 

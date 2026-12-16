@@ -9,6 +9,8 @@
 
 #ifdef Q_OS_WIN
 #include <io.h>
+// Keeps windows.h from defining min and max macros, which break std::min and std::max.
+#define NOMINMAX
 #include <windows.h>
 #else
 #include <sys/ioctl.h>

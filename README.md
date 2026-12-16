@@ -251,7 +251,7 @@ Download URLs, authorization, and printer credentials are not saved.
 
 ## Link on its own
 
-Forward starts Link (`forward_link`, beside its executable) with `--forward-login`, so Link uses
+Forward starts Link (the Rust `mirdain_link`, beside its executable) with `--forward-login`, so Link uses
 Forward's sign-in and organization from `printers.json`, which it only reads. Started with no
 arguments, as on a print farm's headless computer, Link signs in on its own with a Link token
 instead: it prints a code and a link to the web slicer, where a member who isn't a guest approves
@@ -269,6 +269,12 @@ that isn't a terminal (systemd, a pipe or a file), and `--forward-login` keep pl
 ```bash
 forward_link --api-url http://localhost:8000
 ```
+
+On Linux, `forward_link --install-service` runs Link as the systemd service
+`mirdain-forward-link`. If the computer isn't linked yet, it links it first. The service runs this
+binary, from where it is, as the user who ran the command, so it uses that user's Link token. Run
+it without sudo; it calls sudo itself to write the unit to `/etc/systemd/system/` and to enable
+and restart the service. Running it again updates the unit, for example after moving the binary.
 
 To build Link alone, without the app, its pages, npm, Widgets or HttpServer, configure with
 `-DFORWARD_LINK_ONLY=ON` and package it with `packaging/link/package.sh`, which bundles the Qt
@@ -467,7 +473,7 @@ seconds. It does not count as a transfer.
 
 A monitor (`PrinterSender::createMonitor`, `src/printers/PrinterMonitor.h`, which defines the
 status shape and control rules every backend follows) keeps a live connection to one printer.
-Link runs one for each printer it leads. `bambu_lan`, `moonraker`, `octoprint`, `duet`, `repetier`,
+Link runs one for each printer it leads. `bambu_lan`, `moonraker`, `octoprint`, `duet`, `repetier`, `mirdain`,
 `prusalink`, `ultimaker_api`, `simplyprint`, `esp3d`, and `elegoo_sdcp` implement one; the rest
 (Creality, Flashforge, Dremel, MKS, legacy QIDI, Snapmaker), whose printers have no published
 API, have none.
@@ -534,6 +540,7 @@ and ELEGOO details were checked against those projects' source and published cli
 | `octoprint` (`OctoPrintMonitor.cpp`) | `/api/job` and `/api/printer` (a 409 means OctoPrint isn't operational: unconnected, or in an error state the job report describes) | job pause/cancel; printhead home and jog, tool extrude, feed rate. OctoPrint can't report the feed rate, so `speed_level` is the last one Forward set | OctoPrint's own `/downloads/camera/current` with the API key, when `/api/settings` shows an enabled webcam that takes snapshots (needs the WEBCAM permission) |
 | `duet` (`DuetMonitor.cpp`) | the object model through `rr_model` (standalone) or `/machine/status` (SBC) | G-code: `M25`, `M24`, home, jogs, `M220`. Stop pauses first and sends `M0` once paused, because RRF cancels only a paused print | none |
 | `repetier` (`RepetierMonitor.cpp`) | `listPrinter` and `stateList` for the printer's slug | `@pause`, `continueJob`, `stopJob`, `setSpeedMultiply`; home and jogs through `send`. Moves are refused while a print is paused, because Marlin keeps a jog's G90/M83 when the print resumes | the server's snapshot proxy, `/printer/camjpg/<slug>?cam=0`, falling back to the first webcam's `staticUrl` |
+| `mirdain` (`MirdainMonitor.cpp`) | the Mirdain Link Client's `/status`, which already uses these state names; layers from the client's parsed G-code | pause, resume, stop through `/control`; no moves or speed | none |
 | `prusalink` (`PrusaMonitor.cpp`) | `/api/v1/status`, and `/api/v1/job` for the file name | pause, resume, stop through `/api/v1/job/{id}`; no moves or speed (PrusaLink has no G-code endpoint) | `/api/v1/cameras/snap`, which few printers serve |
 | `ultimaker_api` (`UltimakerMonitor.cpp`) | `/api/v1/printer` and `/api/v1/print_job`; loaded materials per extruder (without IDs or colors) | `/api/v1/print_job/state` with Digest auth, using `auth_id`/`auth_key` or the credentials a send got approved on the touchscreen (kept for the process, by address); no moves or speed | `/api/v1/camera/0/snapshot` |
 | `simplyprint` (`SimplyPrintMonitor.cpp`) | `printers/Get?pid=` on the cloud API, within its rate limit | `printers/actions/Pause`, `Resume`, `Cancel`; home and jogs through `SendGcode` (Print Farm plan, idle printers only); no speed | none (SimplyPrint has no live frame) |
@@ -845,6 +852,18 @@ each wait for `ok` or `resend`, `M29`, then `M6030 ":<name>" I1`. See
 The port defaults to 3344. Forward checks `/printer/list` for the slug and
 requires it online and idle, then uploads to `/printer/job/<slug>` with
 `autostart=true`. See [FORWARD_SUPPORT.md](FORWARD_SUPPORT.md) for caveats.
+
+### Mirdain Link Client (`mirdain`)
+
+```json
+{"protocol":"mirdain","host":"10.0.0.240"}
+```
+
+A printer run by `mirdain_link_client`, a small Python agent beside the printer that streams the
+G-code over USB serial itself (a Prusa, for now). The port defaults to 8780. Forward posts the
+G-code to `/print?filename=…`, which uploads and starts it in one request (HTTP 409 while it
+prints). Its monitor polls `/status` every 2 seconds and sends pause, resume and stop to
+`/control`. The client has no authentication yet.
 
 `GET http://127.0.0.1:18744/health` returns
 `{"ok":true,"service":"mirdain_forward","version":"…"}` without contacting a

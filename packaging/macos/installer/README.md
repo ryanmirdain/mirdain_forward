@@ -1,6 +1,6 @@
 # macOS drag-and-drop installer
 
-The DMG opens directly to the branded Finder window: **Mirdain Forward → Applications**.
+The DMG opens directly to the branded Finder window: **Mirdain Slicer → Applications**.
 There is no extra launcher or installer helper. Both icons are real Finder items;
 the Forward icon stays visible after copying. Open Forward from Applications after
 installation to start the existing Qt menu-bar app. 
@@ -23,11 +23,11 @@ For a local packaging preview of an existing app bundle:
 python3 -m venv dist/dmg-tools
 dist/dmg-tools/bin/pip install dmgbuild Pillow
 dist/dmg-tools/bin/python packaging/macos/installer/render-background.py
-dist/dmg-tools/bin/python packaging/macos/installer/preview.py '/Applications/Mirdain Forward.app'
+dist/dmg-tools/bin/python packaging/macos/installer/preview.py '/Applications/Mirdain Slicer.app'
 ```
 
 Default output: `dist/mirdain-forward-local-grid.dmg`. The reviewed local build is
-`dist/Mirdain Forward Pink Clean.dmg` (created with `--output`). The preview script also refreshes the
+`dist/Mirdain Slicer Pink Clean.dmg` (created with `--output`). The preview script also refreshes the
 saved Finder layout, with the same hidden background location used by CPack. It
 refuses to replace an existing output; use `--output` for another iteration.
 

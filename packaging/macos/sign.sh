@@ -22,7 +22,9 @@ find "$app/Contents/Frameworks" -maxdepth 1 -name '*.framework' ! -name Sparkle.
     identity=$1; shift
     /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$@"
 ' sh "$identity" {} +
-# Link sits beside the app's executable; signing the bundle leaves its ad-hoc signature in place.
-sign "$app/Contents/MacOS/forward_link"
+# Link, and the ffmpeg it runs, sit beside the app's executable; signing the bundle leaves their
+# ad-hoc signatures in place.
+sign "$app/Contents/MacOS/mirdain_link"
+if [ -e "$app/Contents/MacOS/ffmpeg" ]; then sign "$app/Contents/MacOS/ffmpeg"; fi
 sign "$app"
 /usr/bin/codesign --verify --deep --strict "$app"

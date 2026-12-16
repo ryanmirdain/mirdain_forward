@@ -6,17 +6,28 @@ installers, signs each finished package with Ed25519, and publishes it to a
 public GitHub Release. There is no automatic XML generation, website commit,
 or Aperture workflow dispatch.
 
+The same release carries the Rust Link's Linux packages,
+`mirdain_link-linux-x86_64.tar.gz` and `mirdain_link-linux-arm64.tar.gz`
+(`link-rs.yml`), signed with the LINUX key. Link has its own version
+(`link-rs/Cargo.toml`). `link-rs/packaging/install.sh` installs the package
+in the same feed; `mirdain_link --update` reads
+`https://mirdainsystems.com/forward/updates/link-linux-<arch>.xml`, made from
+`link-linux.xml.in` with the `link-linux-*` entries of `signatures.json`, and
+only installs a package signed with the LINUX key built into it.
+
 ## One-time signing configuration
 
 Keep these secrets in Forward's GitHub Actions environment named `release`:
 
 - `FORWARD_UPDATE_PRIVATE_KEY_MACOS`
 - `FORWARD_UPDATE_PRIVATE_KEY_WINDOWS`
+- `FORWARD_UPDATE_PRIVATE_KEY_LINUX`
 
 Keep these public repository variables:
 
 - `FORWARD_UPDATE_PUBLIC_KEY_MACOS`
 - `FORWARD_UPDATE_PUBLIC_KEY_WINDOWS`
+- `FORWARD_UPDATE_PUBLIC_KEY_LINUX`
 - `FORWARD_UPDATE_FEED_MACOS_ARM64`: `https://mirdainsystems.com/forward/updates/macos-arm64.xml`
 - `FORWARD_UPDATE_FEED_MACOS_X86_64`: `https://mirdainsystems.com/forward/updates/macos-x86_64.xml`
 - `FORWARD_UPDATE_FEED_WINDOWS_X64`: `https://mirdainsystems.com/forward/updates/windows-x64.xml`
@@ -36,8 +47,8 @@ python3 -m venv .release-venv
 ```
 
 On Windows use `.release-venv/Scripts/python.exe`. The operator-only `init-keys`
-command creates separate key pairs under ignored `.release-keys/`; it refuses
-to overwrite existing files. Securely back up that directory. Private seeds
+command creates separate key pairs under ignored `.release-keys/`; it only adds
+missing ones and never overwrites existing files. Securely back up that directory. Private seeds
 are base64-encoded raw 32-byte values and are created with mode 0600 on Unix.
 `configure-github` uploads private values through stdin to environment secrets
 and configures the public keys and feed URLs. It does not rotate keys.
@@ -145,16 +156,16 @@ Failed unpublished draft uploads may be retried.
 
 The release contains:
 
-- `mirdain_forward-macos-arm64.dmg`
-- `mirdain_forward-macos-x86_64.dmg`
-- `mirdain_forward-windows-x64-setup.exe`
+- `mirdain_slicer-macos-arm64.dmg`
+- `mirdain_slicer-macos-x86_64.dmg`
+- `mirdain_slicer-windows-x64-setup.exe`
 - `signatures.json`
 - `SHA256SUMS`
 
 For example, the Apple Silicon v1.1.0 installer has this permanent versioned URL:
 
 ```text
-https://github.com/ryanmirdain/mirdain_forward/releases/download/v1.1.0/mirdain_forward-macos-arm64.dmg
+https://github.com/ryanmirdain/mirdain_forward/releases/download/v1.1.0/mirdain_slicer-macos-arm64.dmg
 ```
 
 `signatures.json` records the tag, version, source commit, and each installer's

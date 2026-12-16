@@ -1,0 +1,36 @@
+[package]
+name = "mirdain_link"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.23.1"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+clap = { version = "4.6.10", features = ["derive"] }
+futures-util = "0.3.34"
+gethostname = "1.1.0"
+if-addrs = "0.16.0"
+libc = "0.2.191"
+md-5 = "0.11.0"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "multipart", "rustls-no-provider", "http2", "charset"] }
+ring = "0.17.14"
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.5"
+serde = "1.0.230"
+serde_json = "1.0.157"
+terminal_size = "0.4.4"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util", "process", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+[profile.release]
+lto = "thin"
+strip = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_Console", "Win32_Globalization", "Win32_Foundation"] }

@@ -20,7 +20,7 @@ subprocess.run(['codesign','--verify','--deep','--strict',str(args.app)],check=T
 state={}
 def prepare(mount,options):
     mount=Path(mount);state['mount']=mount
-    subprocess.run(['codesign','--verify','--deep','--strict',str(mount/'Mirdain Forward.app')],check=True)
+    subprocess.run(['codesign','--verify','--deep','--strict',str(mount/'Mirdain Slicer.app')],check=True)
     # Match CPack's background location so the same saved layout works in release builds.
     background=mount/'.background';background.mkdir()
     shutil.move(mount/'.background.tiff',background/'background.tiff')
@@ -38,13 +38,13 @@ def progress(event):
 
 with tempfile.TemporaryDirectory(prefix='mirdain-dmg-') as temp:
     # Avoid file-provider metadata from the synced source checkout entering signed bundles.
-    payload=Path(temp)/'Mirdain Forward.app'
+    payload=Path(temp)/'Mirdain Slicer.app'
     subprocess.run(['ditto',str(args.app),str(payload)],check=True)
     subprocess.run(['codesign','--verify','--deep','--strict',str(payload)],check=True)
     licenses=Path(temp)/'Licenses';licenses.mkdir()
     shutil.copyfile(root/'LICENSE',licenses/'LICENSE')
     shutil.copyfile(root/'packaging/OpenSSL-LICENSE.txt',licenses/'OpenSSL-LICENSE.txt')
-    dmgbuild.build_dmg(str(output),'Mirdain Forward Setup',settings={
+    dmgbuild.build_dmg(str(output),'Mirdain Slicer Setup',settings={
         'format':'UDZO', 'filesystem':'HFS+',
         'files':[str(payload),str(licenses)],
         'symlinks':{'Applications':'/Applications'},
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='mirdain-dmg-') as temp:
         'icon':str(root/'assets/Icon.icns'),
         'window_rect':((180,140),(720,500)),
         'icon_size':96, 'text_size':13,
-        'icon_locations':{'Mirdain Forward.app':(190,231),'Applications':(530,231)},
+        'icon_locations':{'Mirdain Slicer.app':(190,231),'Applications':(530,231)},
         'show_toolbar':False,'show_sidebar':False,'show_status_bar':False,
         'show_pathbar':False,'show_tab_view':False,
         'create_hook':prepare,

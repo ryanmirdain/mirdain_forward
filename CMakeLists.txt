@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
-project(mirdain_forward VERSION 1.7.0 LANGUAGES C CXX)
+project(mirdain_forward VERSION 1.8.0 LANGUAGES C CXX)
 
 include(FetchContent)
 if(POLICY CMP0135)
@@ -57,6 +57,7 @@ qt_add_library(forward_printers STATIC
     src/printers/OctoPrintMonitor.h src/printers/OctoPrintMonitor.cpp
     src/printers/DuetMonitor.h src/printers/DuetMonitor.cpp
     src/printers/RepetierMonitor.h src/printers/RepetierMonitor.cpp
+    src/printers/MirdainMonitor.h src/printers/MirdainMonitor.cpp
     src/printers/PrusaMonitor.h src/printers/PrusaMonitor.cpp
     src/printers/UltimakerMonitor.h src/printers/UltimakerMonitor.cpp
     src/printers/SimplyPrintMonitor.h src/printers/SimplyPrintMonitor.cpp
@@ -78,13 +79,19 @@ qt_add_library(forward_printers STATIC
     src/printers/FlashforgeLegacySender.h src/printers/FlashforgeLegacySender.cpp
     src/printers/QidiLegacySender.h src/printers/QidiLegacySender.cpp
     src/printers/RepetierSender.h src/printers/RepetierSender.cpp
+    src/printers/MirdainSender.h src/printers/MirdainSender.cpp
 )
-# Bambu X1, H2 and X2 cameras and Prusa Buddy3D cameras stream RTSP, which FFmpeg reads where it's installed.
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-    pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+# Bambu X1, H2 and X2 cameras and Prusa Buddy3D cameras stream RTSP, which FFmpeg reads where it's
+# installed: only in the C++ command line Link. The app links no FFmpeg; its Rust Link runs the
+# ffmpeg program shipped beside it instead (below).
+if(FORWARD_LINK_ONLY)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(FFMPEG IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+    endif()
 endif()
-if(FFMPEG_FOUND)
+# FFMPEG_FOUND stays in the cache of a build directory that found it before.
+if(FORWARD_LINK_ONLY AND FFMPEG_FOUND)
     target_sources(forward_printers PRIVATE src/printers/RtspCamera.h src/printers/RtspCamera.cpp)
     target_compile_definitions(forward_printers PRIVATE FORWARD_RTSP)
     target_link_libraries(forward_printers PRIVATE PkgConfig::FFMPEG)
@@ -115,7 +122,9 @@ target_link_libraries(forward_account PUBLIC Qt6::Network)
 set(FORWARD_API_URL "https://api.mirdainsystems.com" CACHE STRING "Mirdain API that Forward's pages and Link use")
 
 # Mirdain Forward Link: connects Mirdain for the organization's printers on this network, without
-# windows. The app starts it from beside its own executable.
+# windows. The app starts it from beside its own executable. The app ships the Rust Link
+# (link-rs/, built below); the C++ Link here is built only for the command line Link on its own.
+if(FORWARD_LINK_ONLY)
 qt_add_executable(forward_link
     src/link/main.cpp
     src/link/LinkService.h src/link/LinkService.cpp
@@ -130,7 +139,6 @@ qt_add_executable(forward_link
 )
 target_link_libraries(forward_link PRIVATE forward_printers forward_account Qt6::WebSockets)
 target_compile_definitions(forward_link PRIVATE FORWARD_API_URL="${FORWARD_API_URL}")
-if(FORWARD_LINK_ONLY)
     # Installed as bin/forward_link beside lib/, which holds the Qt libraries it ships with.
     if(APPLE)
         set_target_properties(forward_link PROPERTIES INSTALL_RPATH "@executable_path/../lib")
@@ -141,10 +149,55 @@ if(FORWARD_LINK_ONLY)
     install(TARGETS forward_link RUNTIME DESTINATION bin COMPONENT link)
     return()
 endif()
-if(APPLE)
-    set_target_properties(forward_link PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Mirdain Forward.app/Contents/MacOS"
-        BUILD_RPATH "@executable_path/../Frameworks")
+
+# The Rust Link, built by cargo into the build directory (never into link-rs/), with this build's
+# API as its default --api-url. Cargo decides what needs rebuilding, so it runs on every build.
+find_program(cargo cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+set(rust_link_dir "${CMAKE_CURRENT_BINARY_DIR}/link-rs")
+set(rust_link "${rust_link_dir}/release/mirdain_link${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_target(mirdain_link ALL
+    COMMAND "${CMAKE_COMMAND}" -E env "FORWARD_API_URL=${FORWARD_API_URL}"
+        "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+        "${cargo}" build --release --locked
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/Cargo.toml" --target-dir "${rust_link_dir}"
+    BYPRODUCTS "${rust_link}"
+    COMMENT "Building Mirdain Forward Link (Rust)"
+    VERBATIM
+)
+# The notices of the Rust crates Link is built from, which their licenses require shipping.
+find_program(cargo_about cargo-about HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+set(link_notices "${rust_link_dir}/mirdain_link-THIRD-PARTY-LICENSES.txt")
+add_custom_command(OUTPUT "${link_notices}"
+    COMMAND "${cargo}" about generate --locked
+        --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/packaging/about.hbs" -o "${link_notices}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/Cargo.lock" "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/about.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/packaging/about.hbs"
+    COMMENT "Listing the Rust Link's third-party licenses"
+    VERBATIM
+)
+add_custom_target(mirdain_link_notices ALL DEPENDS "${link_notices}")
+
+# The ffmpeg program the Rust Link runs, as its own process, for RTSP cameras: never linked into
+# Forward or Link. FORWARD_FFMPEG_DIR names a folder that link-rs/packaging/build-ffmpeg.sh built
+# (CI builds Windows' in MSYS2); without it, macOS and Linux builds build one here, once.
+set(FORWARD_FFMPEG_DIR "" CACHE PATH "Folder with a prebuilt ffmpeg from link-rs/packaging/build-ffmpeg.sh")
+set(ffmpeg_dir "${FORWARD_FFMPEG_DIR}")
+if(NOT ffmpeg_dir AND NOT WIN32)
+    set(ffmpeg_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg")
+    add_custom_command(OUTPUT "${ffmpeg_dir}/ffmpeg" "${ffmpeg_dir}/FFmpeg-LICENSE" "${ffmpeg_dir}/FFmpeg-SOURCE.txt"
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/packaging/build-ffmpeg.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-build" "${ffmpeg_dir}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/link-rs/packaging/build-ffmpeg.sh"
+        COMMENT "Building ffmpeg for RTSP cameras"
+        VERBATIM
+    )
+    add_custom_target(forward_ffmpeg ALL DEPENDS "${ffmpeg_dir}/ffmpeg")
+endif()
+if(ffmpeg_dir)
+    set(ffmpeg_files "${ffmpeg_dir}/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}" "${ffmpeg_dir}/FFmpeg-LICENSE" "${ffmpeg_dir}/FFmpeg-SOURCE.txt")
+else()
+    message(WARNING "No FORWARD_FFMPEG_DIR: this build ships no ffmpeg, so Link shows no RTSP cameras")
 endif()
 
 qt_add_executable(mirdain_forward MACOSX_BUNDLE
@@ -198,13 +251,16 @@ set_source_files_properties("${web_output}" PROPERTIES GENERATED TRUE)
 qt_add_resources(mirdain_forward pages PREFIX "/web" BASE "${CMAKE_CURRENT_BINARY_DIR}/web" FILES "${web_output}")
 target_include_directories(mirdain_forward PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(mirdain_forward PRIVATE cxx_std_17)
-add_dependencies(mirdain_forward forward_link)
+add_dependencies(mirdain_forward mirdain_link mirdain_link_notices)
+if(TARGET forward_ffmpeg)
+    add_dependencies(mirdain_forward forward_ffmpeg)
+endif()
 target_link_libraries(mirdain_forward PRIVATE forward_printers forward_account Qt6::Widgets Qt6::Network Qt6::HttpServer Qt6::WebSockets Qt6::Mqtt Qt6::Concurrent)
 set_target_properties(mirdain_forward PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.mirdainsystems.forward"
-    MACOSX_BUNDLE_BUNDLE_NAME "Mirdain Forward"
+    MACOSX_BUNDLE_BUNDLE_NAME "Mirdain Slicer"
     MACOSX_BUNDLE_ICON_FILE "Icon.icns"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -235,7 +291,7 @@ if(FORWARD_WEB_INSPECTOR)
 endif()
 
 if(APPLE)
-    set_target_properties(mirdain_forward PROPERTIES OUTPUT_NAME "Mirdain Forward")
+    set_target_properties(mirdain_forward PROPERTIES OUTPUT_NAME "Mirdain Slicer")
     # TLS and platform plugins must resolve the bundled libraries first.
     set_property(TARGET mirdain_forward APPEND PROPERTY BUILD_RPATH "@executable_path/../Frameworks")
     enable_language(OBJCXX)
@@ -300,6 +356,16 @@ if(APPLE)
             "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/_CodeSignature"
         VERBATIM
     )
+    # ffmpeg beside Link, signed like it, with FFmpeg's license and source notice in Resources,
+    # where they travel with the app.
+    set(bundle_ffmpeg)
+    if(ffmpeg_dir)
+        set(bundle_ffmpeg
+            COMMAND "${CMAKE_COMMAND}" -E copy "${ffmpeg_dir}/ffmpeg" "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/ffmpeg"
+            COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/ffmpeg"
+            COMMAND "${CMAKE_COMMAND}" -E copy "${ffmpeg_dir}/FFmpeg-LICENSE" "${ffmpeg_dir}/FFmpeg-SOURCE.txt"
+                "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/Resources/")
+    endif()
     add_custom_command(TARGET mirdain_forward POST_BUILD
         COMMAND /usr/bin/ditto "${sparkle_SOURCE_DIR}/Sparkle.framework"
             "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/Frameworks/Sparkle.framework"
@@ -308,10 +374,13 @@ if(APPLE)
         COMMAND /bin/chmod u+w "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/Frameworks/libbrotlicommon.1.dylib"
         # Intel Homebrew dylibs are unsigned, and macdeployqt won't sign one it didn't deploy.
         COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:mirdain_forward>/Contents/Frameworks/libbrotlicommon.1.dylib"
-        # Link sits beside the app's executable and uses the same bundled frameworks.
-        COMMAND "${macdeployqt}" "$<TARGET_BUNDLE_DIR:mirdain_forward>" ${deploy_library_paths}
-            "-executable=$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/forward_link" -codesign=-
-        # macdeployqt seals the bundle before it signs Link; seal it again around the signed Link.
+        COMMAND "${macdeployqt}" "$<TARGET_BUNDLE_DIR:mirdain_forward>" ${deploy_library_paths} -codesign=-
+        # The Rust Link sits beside the app's executable; it uses no Qt, so only it is signed, then
+        # the bundle is sealed again around it.
+        COMMAND "${CMAKE_COMMAND}" -E copy "${rust_link}" "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/mirdain_link"
+        COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/MacOS/mirdain_link"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${link_notices}" "$<TARGET_BUNDLE_CONTENT_DIR:mirdain_forward>/Resources/"
+        ${bundle_ffmpeg}
         COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:mirdain_forward>"
         # Finder uses the bundle directory's date to invalidate cached icons.
         COMMAND "${CMAKE_COMMAND}" -E touch "$<TARGET_BUNDLE_DIR:mirdain_forward>"
@@ -384,6 +453,16 @@ if(WIN32)
         COMMAND "${windeployqt}" "$<IF:$<CONFIG:Debug>,--debug,--release>"
             --compiler-runtime --no-translations --openssl-root "${openssl_root}" "$<TARGET_FILE:mirdain_forward>"
         COMMENT "Bundling Qt DLLs and plugins"
+        VERBATIM
+    )
+endif()
+
+if(NOT APPLE)
+    # The Rust Link beside the app's executable, where it starts Link, with the ffmpeg it runs for
+    # RTSP cameras and the notices of what both are built from.
+    add_custom_command(TARGET mirdain_forward POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${rust_link}" "${link_notices}" ${ffmpeg_files}
+            "$<TARGET_FILE_DIR:mirdain_forward>"
         VERBATIM
     )
 endif()

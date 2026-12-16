@@ -8,14 +8,23 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "ryanmirdain/mirdain_forward"
 FEED_BASE = "https://mirdainsystems.com/forward/updates"
 PLATFORMS = {
-    "macos-arm64": ("MACOS", "macos", "12.0", "mirdain_forward-macos-arm64.dmg"),
-    "macos-x86_64": ("MACOS", "macos", "12.0", "mirdain_forward-macos-x86_64.dmg"),
-    "windows-x64": ("WINDOWS", "windows-x64", "10.0.17763", "mirdain_forward-windows-x64-setup.exe"),
+    "macos-arm64": ("MACOS", "macos", "12.0", "mirdain_slicer-macos-arm64.dmg"),
+    "macos-x86_64": ("MACOS", "macos", "12.0", "mirdain_slicer-macos-x86_64.dmg"),
+    "windows-x64": ("WINDOWS", "windows-x64", "10.0.17763", "mirdain_slicer-windows-x64-setup.exe"),
+}
+KEY_PLATFORMS = ("MACOS", "WINDOWS", "LINUX")
+# The Rust Link's Linux packages, from link-rs.yml: feed name -> release file. mirdain_link --update
+# reads FEED_BASE/<feed>.xml and checks each package with the LINUX key built into it.
+LINK_PACKAGES = {
+    "link-linux-x86_64": "mirdain_link-linux-x86_64.tar.gz",
+    "link-linux-arm64": "mirdain_link-linux-arm64.tar.gz",
 }
 
 
@@ -53,11 +62,12 @@ def init_keys(args):
 
     # This command is only run by the operator, never automatically in CI.
     args.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    paths = [path for platform in ("MACOS", "WINDOWS") for path in key_paths(args.directory, platform)]
-    if any(path.exists() for path in paths):
-        raise ValueError("Key files already exist; refusing to replace an existing release identity")
-    for platform in ("MACOS", "WINDOWS"):
+    for platform in KEY_PLATFORMS:
         private_path, public_path = key_paths(args.directory, platform)
+        # Never replaces an existing release identity; only adds missing ones.
+        if private_path.exists() or public_path.exists():
+            print(f"Keeping the existing {platform} key")
+            continue
         key = Ed25519PrivateKey.generate()
         with os.fdopen(os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
             file.write(base64.b64encode(key.private_bytes_raw()).decode() + "\n")
@@ -69,7 +79,7 @@ def configure_github(args):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     # gh reads each private value through stdin; it never appears in argv/stdout.
-    for platform in ("MACOS", "WINDOWS"):
+    for platform in KEY_PLATFORMS:
         private_path, public_path = key_paths(args.directory, platform)
         key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(private_path.read_text().strip(), validate=True))
         public = public_path.read_text().strip()
@@ -87,7 +97,7 @@ def configure_github(args):
 
 def preflight(args):
     version = version_for_tag(args.tag)
-    for platform in ("MACOS", "WINDOWS"):
+    for platform in KEY_PLATFORMS:
         load_key(platform)
     for platform in PLATFORMS:
         name = f"FORWARD_UPDATE_FEED_{platform.upper().replace('-', '_')}"
@@ -131,11 +141,30 @@ def sign(args):
             "edSignature": base64.b64encode(signature).decode(),
             "minimumSystemVersion": minimum,
         })
+    link_version = tomllib.loads((ROOT / "link-rs/Cargo.toml").read_text())["package"]["version"]
+    key = load_key("LINUX")
+    public = os.environ["FORWARD_UPDATE_PUBLIC_KEY_LINUX"].strip()
+    for feed, filename in LINK_PACKAGES.items():
+        path = args.assets / filename
+        with tarfile.open(path) as archive:
+            binary = archive.extractfile(f"{filename.removesuffix('.tar.gz')}/bin/mirdain_link").read()
+        # mirdain_link --update only trusts packages signed with the key built into it.
+        if public.encode() not in binary:
+            raise ValueError(f"{filename} must be built with FORWARD_UPDATE_PUBLIC_KEY_LINUX")
+        package = path.read_bytes()
+        signature = key.sign(package)
+        key.public_key().verify(signature, package)
+        packages.append({
+            "platform": feed, "os": "linux", "filename": filename, "version": link_version,
+            "url": f"https://github.com/{REPOSITORY}/releases/download/{args.tag}/{filename}",
+            "length": len(package), "sha256": hashlib.sha256(package).hexdigest(),
+            "edSignature": base64.b64encode(signature).decode(),
+        })
     (args.output / "signatures.json").write_text(json.dumps({
         "version": version, "tag": args.tag, "commit": commit, "packages": packages,
     }, indent=2) + "\n")
     (args.output / "SHA256SUMS").write_text("".join(f"{package['sha256']}  {package['filename']}\n" for package in packages))
-    print(f"Signed three release installers for {version}; signatures and sizes are in signatures.json")
+    print(f"Signed Forward {version}'s installers and Link {link_version}'s Linux packages; signatures and sizes are in signatures.json")
 
 
 def main():

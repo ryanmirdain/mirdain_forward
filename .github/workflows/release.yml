@@ -58,6 +58,8 @@ jobs:
           FORWARD_UPDATE_PRIVATE_KEY_WINDOWS: ${{ secrets.FORWARD_UPDATE_PRIVATE_KEY_WINDOWS }}
           FORWARD_UPDATE_PUBLIC_KEY_MACOS: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_MACOS }}
           FORWARD_UPDATE_PUBLIC_KEY_WINDOWS: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_WINDOWS }}
+          FORWARD_UPDATE_PRIVATE_KEY_LINUX: ${{ secrets.FORWARD_UPDATE_PRIVATE_KEY_LINUX }}
+          FORWARD_UPDATE_PUBLIC_KEY_LINUX: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_LINUX }}
           FORWARD_UPDATE_FEED_MACOS_ARM64: ${{ vars.FORWARD_UPDATE_FEED_MACOS_ARM64 }}
           FORWARD_UPDATE_FEED_MACOS_X86_64: ${{ vars.FORWARD_UPDATE_FEED_MACOS_X86_64 }}
           FORWARD_UPDATE_FEED_WINDOWS_X64: ${{ vars.FORWARD_UPDATE_FEED_WINDOWS_X64 }}
@@ -82,8 +84,16 @@ jobs:
     # Without this the called jobs get no secrets, even from their release environment.
     secrets: inherit
 
+  # The Rust Link's Linux packages, for install.sh and mirdain_link --update.
+  link:
+    needs: prepare
+    uses: ./.github/workflows/link-rs.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+      linux_only: true
+
   publish:
-    needs: [prepare, build]
+    needs: [prepare, build, link]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -108,12 +118,19 @@ jobs:
           pattern: mirdain_forward-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: mirdain_link-linux-*
+          path: release-assets
+          merge-multiple: true
       - name: Sign final installers and record signatures
         env:
           FORWARD_UPDATE_PRIVATE_KEY_MACOS: ${{ secrets.FORWARD_UPDATE_PRIVATE_KEY_MACOS }}
           FORWARD_UPDATE_PRIVATE_KEY_WINDOWS: ${{ secrets.FORWARD_UPDATE_PRIVATE_KEY_WINDOWS }}
           FORWARD_UPDATE_PUBLIC_KEY_MACOS: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_MACOS }}
           FORWARD_UPDATE_PUBLIC_KEY_WINDOWS: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_WINDOWS }}
+          FORWARD_UPDATE_PRIVATE_KEY_LINUX: ${{ secrets.FORWARD_UPDATE_PRIVATE_KEY_LINUX }}
+          FORWARD_UPDATE_PUBLIC_KEY_LINUX: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_LINUX }}
         run: python .release-tools/tools/release_updates.py --source "$GITHUB_WORKSPACE" sign --tag "$RELEASE_TAG" --assets release-assets --output release-metadata
       - name: Upload packages before publishing the release
         env:
@@ -129,7 +146,7 @@ jobs:
               note_args=(--notes-file "$notes")
             fi
             gh release create "$RELEASE_TAG" --verify-tag --draft \
-              --title "Mirdain Forward ${RELEASE_TAG#v}" "${note_args[@]}"
+              --title "Mirdain Slicer ${RELEASE_TAG#v}" "${note_args[@]}"
           fi
-          gh release upload "$RELEASE_TAG" --clobber release-assets/*.dmg release-assets/*-setup.exe release-metadata/signatures.json release-metadata/SHA256SUMS
+          gh release upload "$RELEASE_TAG" --clobber release-assets/*.dmg release-assets/*-setup.exe release-assets/mirdain_link-linux-*.tar.gz release-metadata/signatures.json release-metadata/SHA256SUMS
           gh release edit "$RELEASE_TAG" --draft=false --latest

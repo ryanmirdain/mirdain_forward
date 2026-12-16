@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
-    <title>Mirdain Forward for Windows x64</title>
+    <title>Mirdain Slicer for Windows x64</title>
     <item>
-      <title>Mirdain Forward @VERSION@</title>
+      <title>Mirdain Slicer @VERSION@</title>
       <description>@RELEASE_DESCRIPTION_XML_ESCAPED@</description>
       <sparkle:minimumSystemVersion>10.0.17763</sparkle:minimumSystemVersion>
       <enclosure url="@IMMUTABLE_HTTPS_SETUP_EXE_URL@" length="@BYTE_LENGTH@"

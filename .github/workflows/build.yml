@@ -99,6 +99,29 @@ jobs:
       - name: Install Qt MQTT
         run: cmake --install build-deps/qtmqtt-build
 
+      - name: Install NASM
+        # FFmpeg's x86 assembly, for the ffmpeg the macOS build makes (link-rs/packaging/build-ffmpeg.sh).
+        if: runner.os == 'macOS' && matrix.cpu == 'x86_64'
+        run: brew install nasm
+
+      - name: Install cargo-about
+        # Lists the Rust Link's third-party licenses, which ship with the app.
+        run: cargo install --locked cargo-about --features cli
+
+      - name: Build ffmpeg for Windows
+        # The ffmpeg program the Rust Link runs for RTSP cameras, built in MSYS2's MinGW shell;
+        # macOS builds make theirs during the CMake build.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYSTEM: MINGW64
+          CHERE_INVOKING: '1'
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gcc make nasm diffutils"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          C:\msys64\usr\bin\bash.exe -lc "link-rs/packaging/build-ffmpeg.sh build-deps/ffmpeg-build build-deps/ffmpeg"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Import Developer ID certificate
         # Releases are signed once the identity is configured (packaging/updates/README.md).
         if: runner.os == 'macOS' && inputs.release && vars.FORWARD_MACOS_SIGNING_IDENTITY != ''
@@ -130,12 +153,17 @@ jobs:
           if [[ -z "$FORWARD_UPDATE_PUBLIC_KEY" ]]; then
             FORWARD_UPDATE_FEED_URL=""
           fi
+          ffmpeg=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ffmpeg=(-DFORWARD_FFMPEG_DIR="${GITHUB_WORKSPACE}/build-deps/ffmpeg")
+          fi
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
             -DFORWARD_UPDATE_FEED_URL="${FORWARD_UPDATE_FEED_URL}" \
             -DFORWARD_UPDATE_PUBLIC_KEY="${FORWARD_UPDATE_PUBLIC_KEY}" \
-            -DFORWARD_CODESIGN_IDENTITY="${FORWARD_CODESIGN_IDENTITY}"
+            -DFORWARD_CODESIGN_IDENTITY="${FORWARD_CODESIGN_IDENTITY}" \
+            "${ffmpeg[@]}"
 
       - name: Build and deploy dependencies
         run: cmake --build build --config Release --parallel
@@ -196,7 +224,7 @@ jobs:
           Copy-Item build/_deps/miniz-src/LICENSE build/Release/miniz-LICENSE
           Copy-Item build-deps/qtmqtt/LICENSES/GPL-3.0-only.txt build/Release/QtMqtt-LICENSE
           Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" build/Release/
-          Compress-Archive -Path build/Release/* -DestinationPath dist/mirdain_forward-windows-x64.zip
+          Compress-Archive -Path build/Release/* -DestinationPath dist/mirdain_slicer-windows-x64.zip
           & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" @iscc build/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -60,6 +60,9 @@ public:
     // Tells the page that Forward signed in or out (mirdainforwardaccount), so the slicer
     // reloads its session from Forward.
     void accountChanged();
+    // After signing out: hides the window, unloads the page and clears its website data (storage,
+    // cookies, caches), then calls done. The generic build keeps no data.
+    void clearData(std::function<void()> done);
     // Called when the user closes the window (its close button, the page's caption button, or
     // Close Window). Forward keeps running unless this quits it. The generic build has no window.
     std::function<void()> closed;

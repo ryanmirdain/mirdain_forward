@@ -14,6 +14,7 @@ void SlicerWindow::setSlicerUrl(const QUrl &slicer) { url = slicer; impl->url = 
 bool SlicerWindow::evaluate(const QString &) { return false; }
 // The slicer in a browser keeps its own session.
 void SlicerWindow::accountChanged() {}
+void SlicerWindow::clearData(std::function<void()> done) { done(); }
 // The browser keeps whatever Forward opened; show() opens the slicer in a new tab.
 bool SlicerWindow::showingSlicer() const { return true; }
 bool SlicerWindow::visible() const { return false; }

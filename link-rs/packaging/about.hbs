@@ -1,0 +1,16 @@
+Third-party software in Mirdain Forward Link
+============================================
+
+Mirdain Forward Link includes the following open source crates, under the licenses below.
+{{#each overview}}
+- {{{name}}}
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{id}})
+Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -1,0 +1,96 @@
+name: Build Link (Rust)
+
+# The Rust Mirdain Forward Link (link-rs/): mirdain_link with the ffmpeg program it runs for RTSP
+# cameras beside it, for Linux and macOS computers that connect an organization's printers without
+# Forward. Packaged by link-rs/packaging/package.sh.
+on:
+  push:
+    branches: [main]
+    paths: &link-rs-paths
+      - link-rs/**
+      - packaging/OpenSSL-LICENSE.txt
+      - .github/workflows/link-rs.yml
+  pull_request:
+    paths: *link-rs-paths
+  workflow_dispatch:
+  # Release Forward builds the Linux packages for its GitHub Release (release.yml).
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      linux_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: link-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}-${{ matrix.cpu }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux on the oldest supported Ubuntu, so Link and ffmpeg run on the glibc of older Linux
+        # boxes too. Without Qt, the arm64 build can use it as well (Raspberry Pi OS Bookworm).
+        # Releases publish only the Linux packages.
+        include: ${{ fromJSON(inputs.linux_only && '[{"runner":"ubuntu-22.04","platform":"linux","cpu":"x86_64"},{"runner":"ubuntu-22.04-arm","platform":"linux","cpu":"arm64"}]' || '[{"runner":"ubuntu-22.04","platform":"linux","cpu":"x86_64"},{"runner":"ubuntu-22.04-arm","platform":"linux","cpu":"arm64"},{"runner":"macos-15","platform":"macos","cpu":"arm64"},{"runner":"macos-15-intel","platform":"macos","cpu":"x86_64"}]') }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install build tools
+        if: runner.os == 'Linux'
+        # libssl-dev for the static OpenSSL in ffmpeg; NASM for FFmpeg's x86 assembly.
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config nasm
+
+      - name: Install NASM
+        # FFmpeg's x86 assembly; Apple silicon builds use its Arm assembly, which needs none.
+        if: runner.os == 'macOS' && matrix.cpu == 'x86_64'
+        run: brew install nasm
+
+      - name: Install Rust and license tools
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo install --locked cargo-deny
+          cargo install --locked cargo-about --features cli
+
+      - name: Package
+        env:
+          # The key mirdain_link --update checks Linux packages with. It's public.
+          FORWARD_UPDATE_PUBLIC_KEY_LINUX: ${{ vars.FORWARD_UPDATE_PUBLIC_KEY_LINUX }}
+        run: link-rs/packaging/package.sh "mirdain_link-${{ matrix.platform }}-${{ matrix.cpu }}"
+
+      - name: Check that it runs
+        shell: bash
+        run: |
+          dir="link-rs/target/package/mirdain_link-${{ matrix.platform }}-${{ matrix.cpu }}"
+          "$dir/bin/mirdain_link" --help
+          "$dir/bin/ffmpeg" -hide_banner -version
+          # Nothing beyond the system's C library and frameworks.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ldd "$dir/bin/mirdain_link" "$dir/bin/ffmpeg"
+            ! ldd "$dir/bin/mirdain_link" "$dir/bin/ffmpeg" | grep -E 'libssl|libcrypto|not found'
+          else
+            otool -L "$dir/bin/mirdain_link" "$dir/bin/ffmpeg"
+            ! otool -L "$dir/bin/mirdain_link" "$dir/bin/ffmpeg" | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/)' | grep -v ':$'
+          fi
+
+      - name: Upload Link
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mirdain_link-${{ matrix.platform }}-${{ matrix.cpu }}
+          path: dist/mirdain_link-${{ matrix.platform }}-${{ matrix.cpu }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14

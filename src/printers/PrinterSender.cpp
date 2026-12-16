@@ -17,6 +17,7 @@
 #include "printers/FlashforgeLegacySender.h"
 #include "printers/QidiLegacySender.h"
 #include "printers/RepetierSender.h"
+#include "printers/MirdainSender.h"
 
 #include <stdexcept>
 #include <utility>
@@ -74,6 +75,8 @@ std::unique_ptr<PrinterSender> PrinterSender::create(const QString &protocol)
         return std::make_unique<QidiLegacySender>();
     if (protocol == "repetier")
         return std::make_unique<RepetierSender>();
+    if (protocol == "mirdain")
+        return std::make_unique<MirdainSender>();
     throw std::runtime_error(("Unsupported printer protocol: " + protocol).toStdString());
 }
 

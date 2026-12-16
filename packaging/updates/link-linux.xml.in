@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- link-linux-x86_64.xml and link-linux-arm64.xml: mirdain_link --update reads the enclosure's
+     url, length, sparkle:version and sparkle:edSignature (the LINUX key's), from signatures.json. -->
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Mirdain Forward Link for Linux @ARCHITECTURE@</title>
+    <item>
+      <title>Mirdain Forward Link @VERSION@</title>
+      <enclosure url="@IMMUTABLE_HTTPS_TAR_GZ_URL@" length="@BYTE_LENGTH@"
+        type="application/gzip" sparkle:os="linux"
+        sparkle:version="@VERSION@" sparkle:shortVersionString="@VERSION@"
+        sparkle:edSignature="@ED25519_SIGNATURE@" />
+    </item>
+  </channel>
+</rss>

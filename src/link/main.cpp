@@ -17,6 +17,65 @@
 #include <unistd.h>
 #endif
 
+#ifdef Q_OS_LINUX
+#include <QFileInfo>
+#include <QProcess>
+#include <QTemporaryFile>
+
+#include <pwd.h>
+
+// Installs this binary as the systemd service mirdain-forward-link, run as the current user so it
+// uses the Link token this user linked with, and starts it. Writing the unit and running
+// systemctl go through sudo, which asks for the password in the terminal.
+static int installLinkService(const QString &apiUrl)
+{
+    const auto unitPath = QStringLiteral("/etc/systemd/system/mirdain-forward-link.service");
+    const auto binary = QCoreApplication::applicationFilePath();
+    QString exec = QString("\"%1\" --plain").arg(binary);
+    if (apiUrl != FORWARD_API_URL) exec += QString(" --api-url \"%1\"").arg(apiUrl);
+    const QString unit = QString(
+        "[Unit]\n"
+        "Description=Mirdain Forward Link\n"
+        "Wants=network-online.target\n"
+        "After=network-online.target\n"
+        "\n"
+        "[Service]\n"
+        "Type=simple\n"
+        "User=%1\n"
+        "WorkingDirectory=%2\n"
+        "ExecStart=%3\n"
+        "Restart=on-failure\n"
+        "RestartSec=5\n"
+        "TimeoutStopSec=20\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n")
+        .arg(QString::fromLocal8Bit(getpwuid(getuid())->pw_name), QFileInfo(binary).absolutePath(), exec);
+
+    QTemporaryFile file;
+    file.open();
+    file.write(unit.toUtf8());
+    file.flush();
+
+    const QList<QStringList> steps = {
+        {"install", "-m", "644", file.fileName(), unitPath},
+        {"systemctl", "daemon-reload"},
+        {"systemctl", "enable", "mirdain-forward-link.service"},
+        // Restart, not start: an earlier install keeps running the old binary otherwise.
+        {"systemctl", "restart", "mirdain-forward-link.service"},
+    };
+    for (const auto &step : steps) {
+        if (QProcess::execute("sudo", step) != 0) {
+            qCritical().noquote() << "Failed: sudo" << step.join(' ');
+            return 1;
+        }
+    }
+    qInfo().noquote() << "Installed and started mirdain-forward-link.service (" + unitPath + ")."
+                      << "Logs: journalctl -u mirdain-forward-link -f";
+    return 0;
+}
+#endif
+
 // Mirdain Forward Link: connects Mirdain for the organization printers this computer can reach,
 // without windows, beside Mirdain Forward or on its own. On its own it signs in with a Link token
 // of its own (LinkSignIn), kept in link.json. Mirdain Forward starts it with --forward-login, to
@@ -40,8 +99,22 @@ int main(int argc, char *argv[])
     const QCommandLineOption plainOption("plain",
         "Log plain lines instead of the live display, even in a terminal. Automatic when output isn't a terminal (systemd, a pipe or a file).");
     parser.addOptions({apiOption, forwardLoginOption, organizationOption, parentOption, plainOption});
+#ifdef Q_OS_LINUX
+    const QCommandLineOption installOption("install-service",
+        "Link this computer if it isn't yet, then install and start Link as the systemd service "
+        "mirdain-forward-link, run as you. Run it without sudo: it asks for sudo itself.");
+    parser.addOption(installOption);
+#endif
     parser.process(app);
     const auto apiUrl = parser.value(apiOption);
+    bool installService = false;
+#ifdef Q_OS_LINUX
+    installService = parser.isSet(installOption);
+    if (installService && (getuid() == 0 || parser.isSet(forwardLoginOption))) {
+        qCritical() << "Run --install-service as the user the service should run as, without sudo or --forward-login.";
+        return 1;
+    }
+#endif
 
     // Started by Mirdain Forward: stop with it, even when it quits without stopping Link (it
     // crashed or was killed). Its children then belong to another process.
@@ -64,7 +137,8 @@ int main(int argc, char *argv[])
     // On its own in a terminal, Link shows a live display instead of log lines. Beside Forward,
     // its output is Forward's.
     std::unique_ptr<LinkConsole> console;
-    if (!forwardLogin && !parser.isSet(plainOption) && LinkConsole::available()) console = std::make_unique<LinkConsole>(apiUrl);
+    // Installing prints the linking code as plain lines, so sudo's prompt doesn't land in the display.
+    if (!forwardLogin && !installService && !parser.isSet(plainOption) && LinkConsole::available()) console = std::make_unique<LinkConsole>(apiUrl);
 
     std::unique_ptr<LinkService> service;
     // Tells Mirdain Forward, when it's running, each printer's state for its Link menu.
@@ -118,12 +192,22 @@ int main(int argc, char *argv[])
         };
         run(link.value("org_id").toInt());
     };
-    if (!saved.value("token").toString().isEmpty() && saved.value("api_url").toString() == apiUrl) useToken(saved);
+    const bool linked = !saved.value("token").toString().isEmpty() && saved.value("api_url").toString() == apiUrl;
+#ifdef Q_OS_LINUX
+    if (installService && linked) return installLinkService(apiUrl);
+#endif
+    if (linked) useToken(saved);
     else signIn.start([&](const QJsonObject &grant) {
         auto link = grant;
         link.insert("api_url", apiUrl);
         config.setSection("link", link);
         qInfo().noquote() << "Linked as" << grant.value("name").toString();
+#ifdef Q_OS_LINUX
+        if (installService) {
+            QCoreApplication::exit(installLinkService(apiUrl));
+            return;
+        }
+#endif
         useToken(link);
     });
     return app.exec();

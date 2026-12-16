@@ -101,6 +101,9 @@ static QHttpServerResponse response(const QByteArray &origin, Status status, con
 }
 
 // Models that Forward accepts from Finder, Explorer, or its command line, as absolute paths.
+// Passed to the Forward that a signed-out Forward starts: it waits for that one to exit.
+static const QString RelaunchArgument = "--relaunch";
+
 static QStringList modelPaths(const QStringList &arguments)
 {
     QStringList paths;
@@ -228,8 +231,7 @@ public:
                 ":root{color-scheme:dark}"
                 "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#010305;color:#e7eef4;"
                 "font:16px/1.6 'Aileron',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}"
-                "main{width:min(26rem,calc(100% - 3rem));padding:2.5rem 2rem;text-align:center;background:#0a0e11;"
-                "border:1px solid #29383f;border-radius:16px}"
+                "main{width:min(40rem,calc(100% - 3rem));text-align:center}"
                 ".mark{width:3rem;height:3rem;margin:0 auto 1.25rem;display:grid;place-items:center;border-radius:50%;"
                 "background:#172429;border:1px solid #3b4e57;color:#e967c8}"
                 "h1{margin:0 0 .5rem;font-size:1.5rem;font-weight:600;letter-spacing:-.01em}"
@@ -262,7 +264,7 @@ public:
                     if (!account.signedIn()) account.beginSignIn();
                     reply(Status::Ok, {});
                 } else if (method == "signOut") {
-                    account.signOut();
+                    signOut();
                     reply(Status::Ok, {});
                 } else if (method == "preferences") reply(Status::Ok, preferences.toJson());
                 // The slicer's Settings tab: as onboarding's step, with Link and quitting on close too.
@@ -287,6 +289,9 @@ public:
         organizationAction = new QAction(&menu);
         connect(organizationAction, &QAction::triggered, this, [this] { forwardWindow.show(forwardPage("/organization")); });
         menu.insertAction(first, organizationAction);
+        signOutAction = new QAction("Sign Out", &menu);
+        connect(signOutAction, &QAction::triggered, this, [this] { signOut(); });
+        menu.insertAction(first, signOutAction);
         menu.insertSeparator(first);
         updateOrganizationAction();
         // Setup hands over to the slicer, in its window, once Forward is signed in to an organization.
@@ -297,6 +302,15 @@ public:
         };
         preferences.linkChanged = [this] { restartLink(); };
         preferences.powerSavingChanged = [this] { updateLinkPowerSaving(); };
+        linkRetry.setSingleShot(true);
+        linkRetry.setInterval(5000);
+        connect(&linkRetry, &QTimer::timeout, this, [this] { restartLink(); });
+        connect(&link, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+            if (linkStopping) return;
+            qWarning() << "Link exited unexpectedly" << status << code << "- restarting in 5 seconds";
+            refreshLinkMenu();
+            linkRetry.start();
+        });
         linkIdleTimer.setSingleShot(true);
         linkIdleTimer.setInterval(30 * 60 * 1000);
         connect(&linkIdleTimer, &QTimer::timeout, this, [this] {
@@ -378,6 +392,19 @@ public:
 
     void openModels(const QStringList &paths) { slicer->openFiles(paths); }
 
+    // Signing out forgets everything Forward keeps (settings, the organization and its printers,
+    // the slicer's website data), then restarts Forward, which opens setup as for a new install.
+    void signOut()
+    {
+        config.clear();
+        account.signOut();
+        forwardWindow.close();
+        slicer->clearData([] {
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), {RelaunchArgument});
+            qApp->quit();
+        });
+    }
+
     // The slicer once setup is done; until then, setup in Forward's own window.
     void showMain()
     {
@@ -413,10 +440,7 @@ public:
         updater.start();
         // Forward launched at sign-in starts without its window, so power saving's countdown starts too.
         updateLinkPowerSaving();
-        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
-            link.kill();
-            link.waitForFinished(3000);
-        });
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { stopLink(); });
         // Installed once the app has finished launching, so AppKit's own handler doesn't replace it.
         onApplicationReopen([this] { showMain(); });
     }
@@ -427,19 +451,29 @@ private:
     // starts again whenever they change, and only runs while both are set. Its log goes to
     // Forward's own output.
     QProcess link;
+    // Link exiting on its own, as in a crash, starts it again after linkRetry's 5 seconds, like its
+    // systemd service on Linux. The exits stopLink causes don't count.
+    QTimer linkRetry;
+    bool linkStopping = false;
+    void stopLink()
+    {
+        linkRetry.stop();
+        if (link.state() == QProcess::NotRunning) return;
+        linkStopping = true;
+        link.kill();
+        link.waitForFinished(3000);
+        linkStopping = false;
+    }
     void restartLink()
     {
-        if (link.state() != QProcess::NotRunning) {
-            link.kill();
-            link.waitForFinished(3000);
-        }
+        stopLink();
         linkPrinters = {};
         linkReported = false;
         refreshLinkMenu();
         const auto organization = account.organization().value("id").toInt();
         if (!account.signedIn() || organization <= 0 || !preferences.linkEnabled()) return;
         if (preferences.linkPowerSaving() && linkIdle) return;
-        link.setProgram(QCoreApplication::applicationDirPath() + "/forward_link");
+        link.setProgram(QCoreApplication::applicationDirPath() + "/mirdain_link");
         link.setArguments({"--api-url", FORWARD_API_URL, "--forward-login", "--organization", QString::number(organization),
             "--parent-pid", QString::number(QCoreApplication::applicationPid())});
         link.setProcessChannelMode(QProcess::ForwardedChannels);
@@ -750,6 +784,7 @@ private:
     SetupServer setup{server, config, preferences, account, organizationPrinters, SlicerUrl};
     QMenu *activity;
     QAction *organizationAction;
+    QAction *signOutAction;
     std::shared_ptr<Job> active;
     // The window closed mid-transfer with Quit when the window closes on: quit once it ends.
     bool quitWhenIdle = false;
@@ -784,6 +819,7 @@ private:
     {
         const auto name = account.organization().value("name").toString();
         organizationAction->setText(name.isEmpty() ? "Choose Organization…" : "Organization: " + name + "…");
+        signOutAction->setVisible(account.signedIn());
     }
 
     bool eventFilter(QObject *watched, QEvent *event) override
@@ -1004,7 +1040,7 @@ int main(int argc, char **argv)
             throw std::runtime_error(("Cannot create app directory: " + directory).toStdString());
         QLockFile lock(QDir(directory).filePath("forward.lock"));
         lock.setStaleLockTime(0);
-        if (!lock.tryLock(0)) {
+        if (!lock.tryLock(app.arguments().contains(RelaunchArgument) ? 30000 : 0)) {
             if (lock.error() == QLockFile::LockFailedError) {
                 // Forward is already running: ask it to open the slicer window and any models.
                 QNetworkAccessManager network;

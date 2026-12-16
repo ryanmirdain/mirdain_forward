@@ -1,0 +1,35 @@
+# License check for Mirdain Forward Link (Rust): every dependency must be permissively licensed.
+# Run: cargo deny check licenses
+[graph]
+all-features = false
+
+[licenses]
+# Permissive licenses only: no GPL, LGPL, AGPL or MPL.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "0BSD",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+# This crate itself is part of Mirdain Forward and isn't published.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

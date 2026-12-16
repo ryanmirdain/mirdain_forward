@@ -15,6 +15,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::Callback;
@@ -203,8 +204,11 @@ struct SlicerWindow::Impl {
     QStringList openedFiles;
     // The page's web view tabs, by the page's id for each.
     std::map<QString, std::shared_ptr<Embed>> embeds;
+    // Set by clearData: once WebView2 is ready, clear its data and call this.
+    std::function<void()> cleared;
 
     void start();
+    void clearBrowsingData();
     void configure();
     void deliverOpenedFiles();
     void updateEmbed(const QJsonObject &body);
@@ -237,6 +241,11 @@ void SlicerWindow::Impl::start()
                     // The WebView2 Runtime is missing; the browser still reaches Forward over HTTP.
                     window.hide();
                     started = false;
+                    // No WebView2 data to clear.
+                    if (cleared) {
+                        std::exchange(cleared, nullptr)();
+                        return S_OK;
+                    }
                     QDesktopServices::openUrl(current);
                     return S_OK;
                 }
@@ -250,9 +259,26 @@ void SlicerWindow::Impl::start()
                             window.webview = webview;
                             window.fit();
                             configure();
+                            if (cleared) clearBrowsingData();
                             return webview->Navigate(wide(current.toString(QUrl::FullyEncoded)).c_str());
                         }).Get());
             }).Get());
+}
+
+// Forward's own window shares this profile (the same WebView2 folder).
+void SlicerWindow::Impl::clearBrowsingData()
+{
+    ComPtr<ICoreWebView2_13> withProfile;
+    ComPtr<ICoreWebView2Profile> profile;
+    ComPtr<ICoreWebView2Profile2> clearable;
+    webview.As(&withProfile);
+    withProfile->get_Profile(&profile);
+    profile.As(&clearable);
+    clearable->ClearBrowsingDataAll(Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+        [this](HRESULT) -> HRESULT {
+            std::exchange(cleared, nullptr)();
+            return S_OK;
+        }).Get());
 }
 
 void SlicerWindow::Impl::configure()
@@ -566,6 +592,17 @@ void SlicerWindow::accountChanged()
     // Signing in finishes in the browser while the window may be hidden and the page suspended.
     impl->window.resume();
     impl->webview->ExecuteScript(L"window.dispatchEvent(new Event('mirdainforwardaccount'))", nullptr);
+}
+
+void SlicerWindow::clearData(std::function<void()> done)
+{
+    impl->closeEmbeds();
+    impl->window.hide();
+    load(QUrl("about:blank"));
+    impl->cleared = std::move(done);
+    // Not started yet: start WebView2, without showing the window, to clear its profile.
+    if (impl->webview) impl->clearBrowsingData();
+    else if (!impl->started) impl->start();
 }
 
 void SlicerWindow::showPage(const QUrl &page)

@@ -39,7 +39,7 @@ d = ImageDraw.Draw(im)
 def text(value, xy, size, color, bold=False, anchor='mm'):
     font=ImageFont.truetype(str(root/'assets/fonts'/('Aileron-SemiBold.otf' if bold else 'Aileron-Regular.otf')),size*scale)
     d.text((xy[0]*scale,xy[1]*scale),value,font=font,fill=color,anchor=anchor)
-text('Mirdain Forward',(360,72),32,(231,238,244),True)
+text('Mirdain Slicer',(360,72),32,(231,238,244),True)
 text('Drag into Applications. Then you’re ready to go.',(360,110),16,(168,183,197))
 # Finder draws native filenames in black on image backgrounds. Use the site's
 # ice accent for small nameplates rather than changing or hiding the real names.

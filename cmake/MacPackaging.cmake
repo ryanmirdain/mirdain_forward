@@ -20,6 +20,12 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
 
 install(FILES "${sparkle_SOURCE_DIR}/LICENSE"
     DESTINATION Licenses RENAME Sparkle-LICENSE COMPONENT Forward)
+# The Rust Link's crates, and the ffmpeg it runs for RTSP cameras (also in the app's Resources).
+install(FILES "${link_notices}" DESTINATION Licenses COMPONENT Forward)
+if(ffmpeg_dir)
+    install(FILES "${ffmpeg_dir}/FFmpeg-LICENSE" "${ffmpeg_dir}/FFmpeg-SOURCE.txt"
+        DESTINATION Licenses COMPONENT Forward)
+endif()
 
 set(package_arch "${CMAKE_SYSTEM_PROCESSOR}")
 if(CMAKE_OSX_ARCHITECTURES)
@@ -32,11 +38,11 @@ if(CMAKE_OSX_ARCHITECTURES)
 endif()
 
 set(CPACK_GENERATOR DragNDrop)
-set(CPACK_PACKAGE_NAME "Mirdain Forward")
+set(CPACK_PACKAGE_NAME "Mirdain Slicer")
 set(CPACK_PACKAGE_VENDOR "Mirdain Systems")
-set(CPACK_PACKAGE_FILE_NAME "mirdain_forward-macos-${package_arch}")
+set(CPACK_PACKAGE_FILE_NAME "mirdain_slicer-macos-${package_arch}")
 set(CPACK_PACKAGE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
-set(CPACK_DMG_VOLUME_NAME "Mirdain Forward Setup")
+set(CPACK_DMG_VOLUME_NAME "Mirdain Slicer Setup")
 set(CPACK_DMG_BACKGROUND_IMAGE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/installer/background.tiff")
 set(CPACK_DMG_DS_STORE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/installer/Finder.DS_Store")
 install(CODE [[

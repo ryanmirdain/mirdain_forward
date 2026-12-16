@@ -35,6 +35,13 @@ void AppConfig::setSection(const QString &name, const QJsonObject &value)
 {
     auto updated = data;
     updated.insert(name, value);
+    save(updated);
+}
+
+void AppConfig::clear() { save({}); }
+
+void AppConfig::save(const QJsonObject &updated)
+{
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
         throw std::runtime_error(("Cannot create settings directory: " + path).toStdString());
     QSaveFile file(path);
